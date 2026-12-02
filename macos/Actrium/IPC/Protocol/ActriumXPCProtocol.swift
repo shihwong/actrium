@@ -129,13 +129,13 @@ public protocol ActriumServiceXPCProtocol {
 /// Service identifiers for XPC connections
 public enum ActriumXPCServiceNames {
     /// Main Actrium View Service (React Native host)
-    public static let viewService = "io.actrium.actro.ActroViewService"
+    public static let viewService = "com.shihwang.actrium.ActroViewService"
 
     /// System service variant (bundled apps)
-    public static let systemService = "io.actrium.actro.ActroViewService.system"
+    public static let systemService = "com.shihwang.actrium.ActroViewService.system"
 
     /// ACTR service variant (user apps)
-    public static let actrService = "io.actrium.actro.ActroViewService.actr"
+    public static let actrService = "com.shihwang.actrium.ActroViewService.actr"
 
     /// Get service name for a given type
     public static func serviceName(for type: ServiceType) -> String {
