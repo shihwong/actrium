@@ -54,8 +54,11 @@ internal sealed class BrowserToolbar : UserControl
         backButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Back), "toolbar.tooltip.back");
         forwardButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Forward), "toolbar.tooltip.forward");
         reloadStopButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
+        reloadStopButton.CircularHover = true;
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
+        bookmarkButton.CircularHover = true;
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
+        closeTabButton.CircularHover = true;
         menuButton = CreateGlyphButton(BrowserGlyphs.AppMenu, "toolbar.tooltip.menu");
         menuButton.Visible = false;
 
@@ -529,6 +532,10 @@ internal sealed class BrowserThemedButton : Button
     {
         if (circularHover)
         {
+            if (restingBackground is { } resting)
+            {
+                args.Graphics.Clear(resting);
+            }
             if (Enabled && (isPressed || isHovered))
             {
                 args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
