@@ -4262,7 +4262,7 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         var lightColors = BrowserTheme.Light.Colors;
         var darkColors = BrowserTheme.Dark.Colors;
-        AssertEqual(16, lightColors.Count);
+        AssertEqual(17, lightColors.Count);
         AssertEqual(lightColors.Count, darkColors.Count);
         foreach (var (role, lightColor) in lightColors)
         {

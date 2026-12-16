@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
@@ -179,6 +180,19 @@ internal sealed partial class MainForm : Form
         statusOverlay = new BrowserStatusOverlay();
         contentHost.Controls.Add(statusOverlay);
         statusOverlay.BringToFront();
+        contentHost.Resize += (_, _) => ApplyPageRegions();
+        webViewHost.Resize += (_, _) => ApplyPageRegions();
+        webViewHost.ControlAdded += (_, args) =>
+        {
+            args.Control.Resize += OnPageContentResize;
+            ApplyPageRegions();
+        };
+        webViewHost.ControlRemoved += (_, args) => args.Control.Resize -= OnPageContentResize;
+        foreach (Control child in webViewHost.Controls)
+        {
+            child.Resize += OnPageContentResize;
+        }
+        overviewPanel.Resize += (_, _) => ApplyRoundedRegion(overviewPanel);
 
         Controls.Add(contentHost);
         Controls.Add(findBar);
@@ -276,22 +290,78 @@ internal sealed partial class MainForm : Form
     private void ApplyTheme(BrowserTheme theme)
     {
         BackColor = theme.WindowBackground;
-        webViewHost.BackColor = theme.WindowBackground;
+        webViewHost.BackColor = theme.PageBackground;
         // Global renderer so menu drop-downs (which do not inherit a parent
         // strip's renderer) follow the palette as well.
         ToolStripManager.Renderer = new BrowserToolStripRenderer(theme);
         appMenu.ApplyTheme(theme);
         contentHost.BackColor = theme.WindowBackground;
+        var pageInset = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageInset, DeviceDpi);
+        contentHost.Padding = new Padding(pageInset);
         toolbar.ApplyTheme(theme);
         findBar.ApplyTheme(theme);
         startPage.ApplyTheme(theme);
         overviewPanel.ApplyTheme(theme);
         statusOverlay.ApplyTheme(theme);
+        contentHost.PerformLayout();
+        ApplyPageRegions();
         ApplyImmersiveTitleBar(theme.IsDark);
         foreach (var tab in tabs)
         {
             ApplyWebViewColorScheme(tab, theme);
         }
+    }
+
+    private void OnPageContentResize(object? sender, EventArgs args)
+    {
+        if (sender is Control control)
+        {
+            ApplyRoundedRegion(control);
+        }
+    }
+
+    /// <summary>
+    /// Clips the page viewport (and the overview drawn over it) to the rounded
+    /// card inside the light gray window background.
+    /// </summary>
+    private void ApplyPageRegions()
+    {
+        ApplyRoundedRegion(webViewHost);
+        ApplyRoundedRegion(overviewPanel);
+        foreach (Control child in webViewHost.Controls)
+        {
+            ApplyRoundedRegion(child);
+        }
+    }
+
+    private static void ApplyRoundedRegion(Control control)
+    {
+        var width = control.ClientSize.Width;
+        var height = control.ClientSize.Height;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        var radius = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageCornerRadius, control.DeviceDpi);
+        radius = Math.Min(radius, Math.Min(width, height) / 2);
+        var previous = control.Region;
+        if (radius <= 0)
+        {
+            control.Region = null;
+            previous?.Dispose();
+            return;
+        }
+
+        var diameter = radius * 2;
+        using var path = new GraphicsPath();
+        path.AddArc(0, 0, diameter, diameter, 180, 90);
+        path.AddArc(width - diameter, 0, diameter, diameter, 270, 90);
+        path.AddArc(width - diameter, height - diameter, diameter, diameter, 0, 90);
+        path.AddArc(0, height - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        control.Region = new Region(path);
+        previous?.Dispose();
     }
 
     /// <summary>Dark caption bar: attribute 20, with the pre-20H1 fallback 19.</summary>
@@ -3780,7 +3850,9 @@ internal sealed class BrowserStatusOverlay : Label
     {
         if (Parent is Control parent)
         {
-            Location = new Point(0, Math.Max(0, parent.ClientSize.Height - Height));
+            Location = new Point(
+                parent.Padding.Left,
+                Math.Max(0, parent.ClientSize.Height - parent.Padding.Bottom - Height));
         }
     }
 }

@@ -51,7 +51,7 @@ internal sealed class BrowserStartPage : Panel
     public void ApplyTheme(BrowserTheme value)
     {
         theme = value;
-        BackColor = column.BackColor = theme.WindowBackground;
+        BackColor = column.BackColor = theme.PageBackground;
         foreach (var heading in new[] { favoritesHeading, recentHeading, emptyTitle, emptyHint })
             heading.ForeColor = heading == emptyHint ? theme.BarForegroundMuted : theme.BarForeground;
         foreach (var card in favorites.Concat(recent))
@@ -148,7 +148,7 @@ internal sealed class BrowserStartPage : Panel
             AccessibleName = item.Title;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
-            BackColor = theme.WindowBackground;
+            BackColor = theme.PageBackground;
             Invalidate();
         }
 
