@@ -144,7 +144,9 @@ private struct FavoriteItem: View {
     private let itemWidth: CGFloat = 80
 
     var body: some View {
-        let firstChar = String(bookmark.title.prefix(1)).uppercased()
+        let trimmedTitle = bookmark.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayLabel = trimmedTitle.isEmpty ? (bookmark.appURL?.absoluteString ?? "") : trimmedTitle
+        let firstChar = String(displayLabel.prefix(1)).uppercased()
 
         VStack(spacing: 8) {
             StartPageSiteIcon(
@@ -154,7 +156,7 @@ private struct FavoriteItem: View {
                 cornerRadius: 16
             )
 
-            Text(bookmark.title)
+            Text(displayLabel)
                 .font(.system(size: 11))
                 .foregroundColor(StartPageColors.favoriteTitle)
                 .lineLimit(2)
@@ -215,12 +217,13 @@ private struct HistoryGridItem: View {
     let item: HistoryItem
 
     private let iconSize: CGFloat = 56
-    private let titleHeight: CGFloat = 14
+    private let titleHeight: CGFloat = 30
     private let itemWidth: CGFloat = 70
 
     var body: some View {
-        let domain = extractDomain(from: item.appURL)
-        let firstChar = String(domain.prefix(1)).uppercased()
+        let trimmedTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayLabel = trimmedTitle.isEmpty ? (item.appURL?.absoluteString ?? "") : trimmedTitle
+        let firstChar = String(displayLabel.prefix(1)).uppercased()
 
         VStack(spacing: 6) {
             StartPageSiteIcon(
@@ -230,11 +233,12 @@ private struct HistoryGridItem: View {
                 cornerRadius: 14
             )
 
-            Text(domain)
+            Text(displayLabel)
                 .font(.system(size: 11))
-                .foregroundColor(StartPageColors.historyTitle)
-                .lineLimit(1)
+                .foregroundColor(StartPageColors.favoriteTitle)
+                .lineLimit(2)
                 .truncationMode(.tail)
+                .multilineTextAlignment(.center)
                 .frame(width: itemWidth, height: titleHeight, alignment: .top)
         }
         .frame(width: itemWidth, height: iconSize + 6 + titleHeight, alignment: .top)

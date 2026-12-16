@@ -343,7 +343,7 @@ internal sealed class BrowserToolbar : UserControl
         bookmarkButton.Text = (isBookmarked
             ? BrowserGlyphs.BookmarkStarFilled
             : BrowserGlyphs.BookmarkStar).ToString();
-        bookmarkButton.EnabledForeground = isBookmarked ? theme.Accent : null;
+        bookmarkButton.EnabledForeground = isBookmarked ? Color.FromArgb(245, 178, 0) : null;
         var label = BrowserStrings.Get(isBookmarked ? "toolbar.tooltip.removeBookmark" : "toolbar.tooltip.bookmark");
         bookmarkButton.AccessibleName = label;
         toolTip.SetToolTip(bookmarkButton, label);

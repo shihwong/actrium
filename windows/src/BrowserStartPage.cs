@@ -397,7 +397,7 @@ internal sealed class BrowserStartPage : Panel
                 item.Label,
                 labelFont,
                 labelRect,
-                isFavorite ? theme.BarForeground : theme.BarForegroundMuted,
+                theme.BarForeground,
                 labelFlags);
         }
 
