@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
 
@@ -22,6 +23,7 @@ internal sealed class BrowserToolbar : UserControl
     private readonly TextBox addressBox;
     private readonly ToolTip toolTip;
     private BrowserTheme theme = BrowserTheme.Light;
+    private Rectangle actionCapsuleBounds;
     private bool isBookmarked;
     private bool isOverviewActive;
 
@@ -118,6 +120,9 @@ internal sealed class BrowserToolbar : UserControl
 
         foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        newTabButton.RestingBackground = capsuleBg;
+        overviewButton.RestingBackground = capsuleBg;
         UpdateBookmarkButton();
         UpdateOverviewButton();
 
@@ -258,13 +263,43 @@ internal sealed class BrowserToolbar : UserControl
 
         var stripWidth = BrowserToolbarLayoutPolicy.TabStripWidth(ClientSize.Width, dpi);
         TabStrip.SetBounds(edgePadding, 0, stripWidth, ClientSize.Height);
-        var x = edgePadding + stripWidth + buttonGap;
+        var capsuleStartX = edgePadding + stripWidth + buttonGap;
+        var x = capsuleStartX;
         foreach (var button in new[] { newTabButton, overviewButton })
         {
             button.SetBounds(x, top, buttonWidth, buttonHeight);
             x += buttonWidth + buttonGap;
         }
+        var capsuleEndX = overviewButton.Right;
+        var padX = BrowserTheme.Metrics.Scale(4, dpi);
+        var padY = BrowserTheme.Metrics.Scale(2, dpi);
+        actionCapsuleBounds = Rectangle.FromLTRB(
+            Math.Max(0, capsuleStartX - padX),
+            Math.Max(0, top - padY),
+            Math.Min(ClientSize.Width - 1, capsuleEndX + padX),
+            Math.Min(ClientSize.Height - 1, top + buttonHeight + padY));
         LayoutActiveTab();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (actionCapsuleBounds.Width <= 0 || actionCapsuleBounds.Height <= 0)
+            return;
+
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var d = Math.Min(actionCapsuleBounds.Width, actionCapsuleBounds.Height);
+        using var path = new GraphicsPath();
+        path.AddArc(actionCapsuleBounds.Left, actionCapsuleBounds.Top, d, d, 180, 90);
+        path.AddArc(actionCapsuleBounds.Right - d, actionCapsuleBounds.Top, d, d, 270, 90);
+        path.AddArc(actionCapsuleBounds.Right - d, actionCapsuleBounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(actionCapsuleBounds.Left, actionCapsuleBounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        using var brush = new SolidBrush(capsuleBg);
+        e.Graphics.FillPath(brush, path);
     }
 
     private void LayoutActiveTab()

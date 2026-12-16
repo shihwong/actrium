@@ -436,25 +436,8 @@ internal sealed class BrowserTabStrip : Panel
         var fillColor = isFloating
             ? theme.TabActiveBackground
             : active ? theme.TabActiveBackground : hovered ? theme.ControlHover : theme.SidebarBackground;
-        var plateRect = Rectangle.Inflate(bounds, -2, -2);
+        var plateRect = Rectangle.Inflate(bounds, -1, -1);
         var showInputBlueBorder = active && isAddressEditing && !isFloating;
-
-        // Subtle 2px outward shadow for the active/floating tab instead of a gray hairline border.
-        if ((active || isFloating) && !showInputBlueBorder)
-        {
-            var outerAlpha = theme.IsDark ? 26 : 12;
-            var innerAlpha = theme.IsDark ? 44 : 22;
-            using (var outerPath = RoundedTab(Rectangle.Inflate(plateRect, 2, 2)))
-            using (var outerBrush = new SolidBrush(Color.FromArgb(outerAlpha, 0, 0, 0)))
-            {
-                graphics.FillPath(outerBrush, outerPath);
-            }
-            using (var innerPath = RoundedTab(Rectangle.Inflate(plateRect, 1, 1)))
-            using (var innerBrush = new SolidBrush(Color.FromArgb(innerAlpha, 0, 0, 0)))
-            {
-                graphics.FillPath(innerBrush, innerPath);
-            }
-        }
 
         using var plate = new SolidBrush(fillColor);
         using var path = RoundedTab(plateRect);

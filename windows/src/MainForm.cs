@@ -166,6 +166,14 @@ internal sealed partial class MainForm : Form
         };
         startPage = new BrowserStartPage();
         startPage.Navigate += OpenStartPageAddress;
+        startPage.OpenInNewTab += OpenStartPageAddressInNewTab;
+        startPage.OpenInNewWindow += address => RequestNewWindow(address);
+        startPage.OpenInNewTabGroup += OpenStartPageAddressInNewTabGroup;
+        startPage.OpenInTabGroup += OpenStartPageAddressInTabGroup;
+        startPage.DeleteItem += DeleteStartPageItem;
+        startPage.GetTabGroups = () => tabGroups
+            .Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed))
+            .ToList();
         webViewHost.Controls.Add(startPage);
         contentHost = new Panel { Dock = DockStyle.Fill };
         contentHost.Controls.Add(webViewHost);
@@ -272,6 +280,12 @@ internal sealed partial class MainForm : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current);
+    }
+
+    protected override void OnShown(EventArgs args)
+    {
+        base.OnShown(args);
         ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current);
     }
 
@@ -2100,6 +2114,52 @@ internal sealed partial class MainForm : Form
             ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
     }
 
+    private void OpenStartPageAddressInNewTab(string address)
+    {
+        RequestNewTab();
+        if (activeTab is { } tab)
+        {
+            if (TryNavigateTabAddress(tab, address, out var error))
+                FocusActiveContent();
+            else
+                ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
+        }
+    }
+
+    private void OpenStartPageAddressInNewTabGroup(string address)
+    {
+        var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+        tabGroups.Add(group);
+        OpenStartPageAddressInTabGroup(address, group.Id);
+    }
+
+    private void OpenStartPageAddressInTabGroup(string address, Guid groupId)
+    {
+        if (tabGroups.All(g => g.Id != groupId))
+            return;
+        NewTabInGroup(groupId);
+        if (activeTab is { } tab)
+        {
+            if (TryNavigateTabAddress(tab, address, out var error))
+                FocusActiveContent();
+            else
+                ShowTransientStatus(error ?? BrowserStrings.Get("status.addressInvalid"));
+        }
+    }
+
+    private void DeleteStartPageItem(string address, bool isFavorite)
+    {
+        var changed = isFavorite
+            ? bookmarkStore.RemoveAddress(address)
+            : historyStore.RemoveAddress(address);
+        if (changed)
+        {
+            if (activeTab?.IsShowingStartPage == true)
+                ShowStartPage();
+            ScheduleBrowserDataSyncAfterLocalChange();
+        }
+    }
+
     private async Task OpenLibraryTabAsync(string address)
     {
         HideTabOverview();
@@ -3356,11 +3416,7 @@ internal sealed partial class MainForm : Form
 
     private void UpdateWindowTitle(string documentTitle)
     {
-        var productTitle = GetProductWindowTitle();
-        Text = string.IsNullOrWhiteSpace(documentTitle)
-            || documentTitle == BrowserStrings.Get("window.title.product")
-            ? productTitle
-            : BrowserStrings.Format("window.title.documentFormat", documentTitle, productTitle);
+        Text = GetProductWindowTitle();
     }
 
     private string GetProductWindowTitle()

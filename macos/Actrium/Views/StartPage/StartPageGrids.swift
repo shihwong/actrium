@@ -6,7 +6,13 @@ import AppKit
 /// Grid of favorite bookmarks, matching RN StartPage layout
 struct FavoritesGrid: View {
     let bookmarks: [Bookmark]
+    let tabGroups: [TabGroup]
     let onSelect: (Bookmark) -> Void
+    let onOpenInNewTab: ((URL) -> Void)?
+    let onOpenInNewWindow: ((URL) -> Void)?
+    let onOpenInNewTabGroup: ((URL) -> Void)?
+    let onOpenInTabGroup: ((URL, UUID) -> Void)?
+    let onDelete: ((Bookmark) -> Void)?
 
     // Layout constants matching RN implementation
     private let iconSize: CGFloat = 64
@@ -24,6 +30,15 @@ struct FavoritesGrid: View {
                     .onTapGesture {
                         onSelect(bookmark)
                     }
+                    .startPageItemContextMenu(
+                        url: bookmark.appURL,
+                        tabGroups: tabGroups,
+                        onOpenInNewTab: onOpenInNewTab,
+                        onOpenInNewWindow: onOpenInNewWindow,
+                        onOpenInNewTabGroup: onOpenInNewTabGroup,
+                        onOpenInTabGroup: onOpenInTabGroup,
+                        onDelete: { onDelete?(bookmark) }
+                    )
             }
         }
     }
@@ -157,7 +172,13 @@ private struct FavoriteItem: View {
 /// Grid of recent history items, matching RN StartPage layout
 struct HistoryGrid: View {
     let items: [HistoryItem]
+    let tabGroups: [TabGroup]
     let onSelect: (HistoryItem) -> Void
+    let onOpenInNewTab: ((URL) -> Void)?
+    let onOpenInNewWindow: ((URL) -> Void)?
+    let onOpenInNewTabGroup: ((URL) -> Void)?
+    let onOpenInTabGroup: ((URL, UUID) -> Void)?
+    let onDelete: ((HistoryItem) -> Void)?
 
     // Layout constants matching RN implementation
     private let iconSize: CGFloat = 56
@@ -175,6 +196,15 @@ struct HistoryGrid: View {
                     .onTapGesture {
                         onSelect(item)
                     }
+                    .startPageItemContextMenu(
+                        url: item.appURL,
+                        tabGroups: tabGroups,
+                        onOpenInNewTab: onOpenInNewTab,
+                        onOpenInNewWindow: onOpenInNewWindow,
+                        onOpenInNewTabGroup: onOpenInNewTabGroup,
+                        onOpenInTabGroup: onOpenInTabGroup,
+                        onDelete: { onDelete?(item) }
+                    )
             }
         }
     }
@@ -253,5 +283,57 @@ struct StartPageSectionHeader: View {
         Text(title)
             .font(.system(size: 20, weight: .semibold))
             .foregroundColor(StartPageColors.sectionTitle)
+    }
+}
+
+// MARK: - Item Context Menu
+
+private extension View {
+    func startPageItemContextMenu(
+        url: URL?,
+        tabGroups: [TabGroup],
+        onOpenInNewTab: ((URL) -> Void)?,
+        onOpenInNewWindow: ((URL) -> Void)?,
+        onOpenInNewTabGroup: ((URL) -> Void)?,
+        onOpenInTabGroup: ((URL, UUID) -> Void)?,
+        onDelete: @escaping () -> Void
+    ) -> some View {
+        self.contextMenu {
+            if let url {
+                Button("Open in New Tab") {
+                    onOpenInNewTab?(url)
+                }
+                Button("Open in New Window") {
+                    onOpenInNewWindow?(url)
+                }
+                Menu("Open in Tab Group") {
+                    Button("New Tab Group") {
+                        onOpenInNewTabGroup?(url)
+                    }
+                    Divider()
+                    Button("All Tab Groups") {}
+                        .disabled(true)
+                    Divider()
+                    if tabGroups.isEmpty {
+                        Button("No Tab Groups") {}
+                            .disabled(true)
+                    } else {
+                        ForEach(tabGroups) { group in
+                            Button(group.name.isEmpty ? group.color.displayName : group.name) {
+                                onOpenInTabGroup?(url, group.id)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("Copy Address") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                }
+            }
+            Button("Delete", role: .destructive) {
+                onDelete()
+            }
+        }
     }
 }

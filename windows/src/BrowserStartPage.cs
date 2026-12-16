@@ -24,6 +24,7 @@ internal sealed class BrowserStartPage : Panel
     private readonly Label emptyHint = Heading(
         "Your favorites and recent history will appear here", ContentAlignment.MiddleCenter);
     private readonly ToolTip toolTip = new();
+    private readonly ContextMenuStrip itemMenu = new();
     private readonly List<StartPageButton> favorites = [];
     private readonly List<StartPageButton> recent = [];
     private BrowserStartPageContent? content;
@@ -41,6 +42,12 @@ internal sealed class BrowserStartPage : Panel
     }
 
     public event Action<string>? Navigate;
+    public event Action<string>? OpenInNewTab;
+    public event Action<string>? OpenInNewWindow;
+    public event Action<string>? OpenInNewTabGroup;
+    public event Action<string, Guid>? OpenInTabGroup;
+    public event Action<string, bool>? DeleteItem;
+    public Func<IReadOnlyList<BrowserTabGroupHeader>>? GetTabGroups { get; set; }
 
     public void SetContent(BrowserStartPageContent page)
     {
@@ -101,7 +108,7 @@ internal sealed class BrowserStartPage : Panel
         else
         {
             y = LayoutSection(favoritesHeading, favorites, width, y, cellWidth: 80, cellHeight: 102, spacing: 20);
-            y = LayoutSection(recentHeading, recent, width, y, cellWidth: 70, cellHeight: 76, spacing: 16);
+            y = LayoutSection(recentHeading, recent, width, y, cellWidth: 70, cellHeight: 92, spacing: 16);
         }
         column.SetBounds(Math.Max(0, (ClientSize.Width - width) / 2), Scale(40) + AutoScrollPosition.Y, width, y);
     }
@@ -152,6 +159,11 @@ internal sealed class BrowserStartPage : Panel
             var card = new StartPageButton(item, isFavorite);
             card.ApplyTheme(theme);
             card.Click += (_, _) => Navigate?.Invoke(item.Address);
+            card.MouseUp += (_, args) =>
+            {
+                if (args.Button == MouseButtons.Right)
+                    ShowItemContextMenu(card, args.Location, item, isFavorite);
+            };
             toolTip.SetToolTip(card, item.Title);
             cards.Add(card);
             column.Controls.Add(card);
@@ -163,10 +175,56 @@ internal sealed class BrowserStartPage : Panel
 
     private int Scale(int value) => BrowserTheme.Metrics.Scale(value, DeviceDpi);
 
+    private void ShowItemContextMenu(Control anchor, Point location, BrowserStartPageItem item, bool isFavorite)
+    {
+        itemMenu.Items.Clear();
+
+        itemMenu.Items.Add("Open in New Tab", null, (_, _) => OpenInNewTab?.Invoke(item.Address));
+        itemMenu.Items.Add("Open in New Window", null, (_, _) => OpenInNewWindow?.Invoke(item.Address));
+
+        var groupMenu = new ToolStripMenuItem("Open in Tab Group");
+        groupMenu.DropDownItems.Add("New Tab Group", null, (_, _) => OpenInNewTabGroup?.Invoke(item.Address));
+        groupMenu.DropDownItems.Add(new ToolStripSeparator());
+        var allGroupsHeader = new ToolStripMenuItem("All Tab Groups") { Enabled = false };
+        groupMenu.DropDownItems.Add(allGroupsHeader);
+        groupMenu.DropDownItems.Add(new ToolStripSeparator());
+
+        var existingGroups = GetTabGroups?.Invoke() ?? [];
+        if (existingGroups.Count == 0)
+        {
+            groupMenu.DropDownItems.Add(new ToolStripMenuItem("No Tab Groups") { Enabled = false });
+        }
+        else
+        {
+            foreach (var group in existingGroups)
+            {
+                var label = string.IsNullOrEmpty(group.Name)
+                    ? BrowserTabGroupColors.DisplayName(group.Color)
+                    : group.Name;
+                var gid = group.Id;
+                groupMenu.DropDownItems.Add(label, null, (_, _) => OpenInTabGroup?.Invoke(item.Address, gid));
+            }
+        }
+        itemMenu.Items.Add(groupMenu);
+
+        itemMenu.Items.Add(new ToolStripSeparator());
+        itemMenu.Items.Add("Copy Address", null, (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(item.Address))
+                Clipboard.SetText(item.Address);
+        });
+        itemMenu.Items.Add("Delete", null, (_, _) => DeleteItem?.Invoke(item.Address, isFavorite));
+
+        itemMenu.Show(anchor, location);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             toolTip.Dispose();
+            itemMenu.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -324,13 +382,20 @@ internal sealed class BrowserStartPage : Panel
             }
 
             var gap = BrowserTheme.Metrics.Scale(isFavorite ? 8 : 6, dpi);
-            var labelRect = Rectangle.FromLTRB(0, iconRect.Bottom + gap, ClientSize.Width, ClientSize.Height);
-            var labelFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
-                | (isFavorite ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine);
+            var labelFont = BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, 8.5f, dpi);
+            var maxTwoLinesHeight = labelFont.Height * 2;
+            var labelTop = iconRect.Bottom + gap;
+            var labelHeight = Math.Max(0, Math.Min(ClientSize.Height - labelTop, maxTwoLinesHeight));
+            var labelRect = new Rectangle(0, labelTop, ClientSize.Width, labelHeight);
+            var labelFlags = TextFormatFlags.HorizontalCenter
+                | TextFormatFlags.Top
+                | TextFormatFlags.WordBreak
+                | TextFormatFlags.EndEllipsis
+                | TextFormatFlags.NoPrefix;
             TextRenderer.DrawText(
                 args.Graphics,
                 item.Label,
-                BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, 8.5f, dpi),
+                labelFont,
                 labelRect,
                 isFavorite ? theme.BarForeground : theme.BarForegroundMuted,
                 labelFlags);
