@@ -487,7 +487,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("Favorite <site>", page.Favorites.Single().Title);
         AssertEqual("https://favorite.example/?x=1&y=2", page.Favorites.Single().Address);
         AssertEqual(3, page.Recent.Count);
-        AssertEqual("recent.example", page.Recent[0].Label);
+        AssertEqual("Recently opened", page.Recent[0].Label);
         AssertEqual("file:///C:/fixture/Guest.actr", page.Recent[1].Address);
         AssertEqual("actr://realm.example/echo", page.Recent[2].Address);
         return Task.CompletedTask;

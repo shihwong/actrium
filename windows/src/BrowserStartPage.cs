@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Net.Http;
 using System.Windows.Forms;
 
 namespace Actrium.Windows;
@@ -168,10 +170,86 @@ internal sealed class BrowserStartPage : Panel
         base.Dispose(disposing);
     }
 
-    private sealed class StartPageButton(BrowserStartPageItem item, bool isFavorite) : Control
+    private sealed class StartPageButton : Control
     {
+        private static readonly HttpClient FaviconHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
+        private static readonly ConcurrentDictionary<string, Bitmap?> FaviconCache = new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly BrowserStartPageItem item;
+        private readonly bool isFavorite;
         private BrowserTheme theme = BrowserTheme.Light;
+        private Bitmap? favicon;
         private bool hovered;
+
+        public StartPageButton(BrowserStartPageItem item, bool isFavorite)
+        {
+            this.item = item;
+            this.isFavorite = isFavorite;
+            LoadFaviconAsync();
+        }
+
+        private void LoadFaviconAsync()
+        {
+            if (!Uri.TryCreate(item.Address, UriKind.Absolute, out var uri)
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                || string.IsNullOrEmpty(uri.Host))
+                return;
+
+            var host = uri.Host;
+            if (FaviconCache.TryGetValue(host, out var cached))
+            {
+                favicon = cached;
+                return;
+            }
+
+            var faviconUrl = $"{uri.Scheme}://{host}/favicon.ico";
+            _ = Task.Run(async () =>
+            {
+                Bitmap? loaded = null;
+                try
+                {
+                    var bytes = await FaviconHttp.GetByteArrayAsync(faviconUrl).ConfigureAwait(false);
+                    if (bytes.Length > 0)
+                    {
+                        using var ms = new MemoryStream(bytes);
+                        try
+                        {
+                            using var img = Image.FromStream(ms);
+                            loaded = new Bitmap(img);
+                        }
+                        catch
+                        {
+                            ms.Position = 0;
+                            using var ico = new Icon(ms);
+                            loaded = ico.ToBitmap();
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall back to first-letter glyph when favicon cannot be fetched.
+                }
+
+                FaviconCache[host] = loaded;
+                if (loaded is not null && !IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (!IsDisposed)
+                            {
+                                favicon = loaded;
+                                Invalidate();
+                            }
+                        });
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
+        }
 
         public void ApplyTheme(BrowserTheme value)
         {
@@ -221,15 +299,29 @@ internal sealed class BrowserStartPage : Panel
                 args.Graphics.FillPath(plateBrush, path);
             }
 
-            var initial = item.Label.Length == 0 ? "?" : StringInfo.GetNextTextElement(item.Label).ToUpperInvariant();
-            var initialPt = isFavorite ? 20f : 17f;
-            TextRenderer.DrawText(
-                args.Graphics,
-                initial,
-                BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, initialPt, dpi),
-                iconRect,
-                theme.BarForeground,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            if (favicon is { } siteIcon)
+            {
+                var side = (int)Math.Round(iconSize * 0.62);
+                var drawRect = new Rectangle(
+                    iconRect.Left + (iconRect.Width - side) / 2,
+                    iconRect.Top + (iconRect.Height - side) / 2,
+                    side,
+                    side);
+                args.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                args.Graphics.DrawImage(siteIcon, drawRect);
+            }
+            else
+            {
+                var initial = item.Label.Length == 0 ? "?" : StringInfo.GetNextTextElement(item.Label).ToUpperInvariant();
+                var initialPt = isFavorite ? 20f : 17f;
+                TextRenderer.DrawText(
+                    args.Graphics,
+                    initial,
+                    BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, initialPt, dpi),
+                    iconRect,
+                    theme.BarForeground,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
 
             var gap = BrowserTheme.Metrics.Scale(isFavorite ? 8 : 6, dpi);
             var labelRect = Rectangle.FromLTRB(0, iconRect.Bottom + gap, ClientSize.Width, ClientSize.Height);
