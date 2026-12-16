@@ -35,7 +35,6 @@ internal sealed class BrowserTabStrip : Panel
     private bool isAddressEditing;
     private int dropIndex;
     private Guid? hoveredGroupId;
-    private Guid? hoverMergeTabId;
     private int offset;
 
     public event EventHandler<BrowserTabRequestedEventArgs>? TabSelected;
@@ -254,7 +253,7 @@ internal sealed class BrowserTabStrip : Panel
     private Rectangle TargetSlot(int index)
     {
         var bounds = slots[index];
-        if (!dragging || hoverMergeTabId is not null)
+        if (!dragging)
             return bounds;
 
         var source = FindTab(pressedTabId);
@@ -389,19 +388,6 @@ internal sealed class BrowserTabStrip : Panel
 
             var tab = tabs[index];
             DrawTab(args.Graphics, bounds, tab, hover == index, isFloating: false);
-
-            // Highlight target tab when hovering center zone to auto-create/join a group.
-            if (dragging && hoverMergeTabId == tab.Id)
-            {
-                var mergeColor = tab.GroupId is { } tg && groupMap.TryGetValue(tg, out var grp)
-                    ? BrowserTabGroupColors.ToColor(grp.Color)
-                    : BrowserTabGroupColors.ToColor(BrowserTabGroupColor.Blue);
-                using var mergeWash = new SolidBrush(Color.FromArgb(40, mergeColor));
-                using var mergePen = new Pen(Color.FromArgb(200, mergeColor), Math.Max(2f, Scale(2)));
-                using var path = RoundedTab(Rectangle.Inflate(bounds, -1, -1));
-                args.Graphics.FillPath(mergeWash, path);
-                args.Graphics.DrawPath(mergePen, path);
-            }
         }
 
         // 3. Paint the dragged tab floating on top following the mouse cursor.
@@ -450,15 +436,34 @@ internal sealed class BrowserTabStrip : Panel
         var fillColor = isFloating
             ? theme.TabActiveBackground
             : active ? theme.TabActiveBackground : hovered ? theme.ControlHover : theme.SidebarBackground;
-        using var plate = new SolidBrush(fillColor);
+        var plateRect = Rectangle.Inflate(bounds, -2, -2);
         var showInputBlueBorder = active && isAddressEditing && !isFloating;
-        var borderColor = showInputBlueBorder ? theme.Accent : theme.Border;
-        var borderWidth = showInputBlueBorder ? Math.Max(2f, Scale(2)) : 1f;
-        using var outline = new Pen(borderColor, borderWidth);
-        using var path = RoundedTab(Rectangle.Inflate(bounds, -1, -1));
+
+        // Subtle 2px outward shadow for the active/floating tab instead of a gray hairline border.
+        if ((active || isFloating) && !showInputBlueBorder)
+        {
+            var outerAlpha = theme.IsDark ? 26 : 12;
+            var innerAlpha = theme.IsDark ? 44 : 22;
+            using (var outerPath = RoundedTab(Rectangle.Inflate(plateRect, 2, 2)))
+            using (var outerBrush = new SolidBrush(Color.FromArgb(outerAlpha, 0, 0, 0)))
+            {
+                graphics.FillPath(outerBrush, outerPath);
+            }
+            using (var innerPath = RoundedTab(Rectangle.Inflate(plateRect, 1, 1)))
+            using (var innerBrush = new SolidBrush(Color.FromArgb(innerAlpha, 0, 0, 0)))
+            {
+                graphics.FillPath(innerBrush, innerPath);
+            }
+        }
+
+        using var plate = new SolidBrush(fillColor);
+        using var path = RoundedTab(plateRect);
         graphics.FillPath(plate, path);
-        if (active || isFloating)
+        if (showInputBlueBorder)
+        {
+            using var outline = new Pen(theme.Accent, Math.Max(2f, Scale(2)));
             graphics.DrawPath(outline, path);
+        }
 
         var iconSize = Scale(15);
         var iconBounds = new Rectangle(bounds.Left + Scale(active ? 53 : 9),
@@ -605,7 +610,6 @@ internal sealed class BrowserTabStrip : Panel
             return;
 
         var wasDragging = dragging;
-        var mergeTarget = hoverMergeTabId;
         var targetIndex = dropIndex;
         var targetGroup = hoveredGroupId;
         var inside = ClientRectangle.Contains(args.Location);
@@ -613,10 +617,7 @@ internal sealed class BrowserTabStrip : Panel
 
         if (wasDragging && inside)
         {
-            if (mergeTarget is { } mergeId && mergeId != id)
-                TabGroupWithTabRequested?.Invoke(this, new BrowserTabGroupWithTabEventArgs(id, mergeId));
-            else
-                TabMoveRequested?.Invoke(this, new BrowserTabMoveEventArgs(id, targetIndex, targetGroup));
+            TabMoveRequested?.Invoke(this, new BrowserTabMoveEventArgs(id, targetIndex, targetGroup));
         }
         else if (!wasDragging && index >= 0 && tabs[index].Id == id)
         {
@@ -636,7 +637,6 @@ internal sealed class BrowserTabStrip : Panel
         pressedTabId = null;
         dragging = false;
         hoveredGroupId = null;
-        hoverMergeTabId = null;
         edgeScroll.Stop();
         Capture = false;
         StartAnimationIfNeeded();
@@ -664,26 +664,10 @@ internal sealed class BrowserTabStrip : Panel
 
         var contentX = pointerX + offset;
 
-        // 1. Check if pointer is squarely over the center 50% of another visible tab → auto-group target.
-        Guid? nextMergeTab = null;
-        for (var i = 0; i < tabs.Count; i++)
-        {
-            if (i == source || !slotVisible[i])
-                continue;
-            var rect = slots[i];
-            var margin = rect.Width / 4;
-            if (contentX >= rect.Left + margin && contentX <= rect.Right - margin)
-            {
-                nextMergeTab = tabs[i].Id;
-                break;
-            }
-        }
-        hoverMergeTabId = nextMergeTab;
-
-        // 2. Compute insertion index for pre-drop slot shifting.
+        // 1. Compute insertion index for pre-drop slot shifting.
         dropIndex = BrowserToolbarLayoutPolicy.DropIndex(slots, source, contentX);
 
-        // 3. Determine hovered expanded group (strip-edge ungroup threshold = 8dp, matching macOS).
+        // 2. Determine hovered expanded group (strip-edge ungroup threshold = 8dp, matching macOS).
         var edgeThreshold = Scale(8);
         if (pointerX <= edgeThreshold || pointerX >= Width - edgeThreshold)
         {
