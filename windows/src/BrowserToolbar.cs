@@ -48,7 +48,9 @@ internal sealed class BrowserToolbar : UserControl
 
         toolTip = new ToolTip();
         newTabButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.NewTab), "toolbar.tooltip.newTab");
+        newTabButton.CircularHover = true;
         overviewButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.ToggleTabOverview), "toolbar.tooltip.tabOverview");
+        overviewButton.CircularHover = true;
         backButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Back), "toolbar.tooltip.back");
         forwardButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Forward), "toolbar.tooltip.forward");
         reloadStopButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
@@ -120,9 +122,8 @@ internal sealed class BrowserToolbar : UserControl
 
         foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
-        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
-        newTabButton.RestingBackground = capsuleBg;
-        overviewButton.RestingBackground = capsuleBg;
+        newTabButton.BackColor = Color.Transparent;
+        overviewButton.BackColor = Color.Transparent;
         UpdateBookmarkButton();
         UpdateOverviewButton();
 
@@ -434,12 +435,25 @@ internal sealed class BrowserThemedButton : Button
     private bool isPressed;
     private Color? restingBackground;
     private Color? enabledForeground;
+    private bool circularHover;
 
     public BrowserThemedButton()
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
+    public bool CircularHover
+    {
+        get => circularHover;
+        set
+        {
+            circularHover = value;
+            if (value)
+                BackColor = Color.Transparent;
+            Invalidate();
+        }
     }
 
     /// <summary>
@@ -473,7 +487,7 @@ internal sealed class BrowserThemedButton : Button
     public void ApplyTheme(BrowserTheme theme)
     {
         this.theme = theme;
-        BackColor = theme.BarBackground;
+        BackColor = circularHover ? Color.Transparent : theme.BarBackground;
         ForeColor = theme.BarForeground;
         Invalidate();
     }
@@ -513,15 +527,33 @@ internal sealed class BrowserThemedButton : Button
 
     protected override void OnPaint(PaintEventArgs args)
     {
-        var restingColor = restingBackground ?? theme.BarBackground;
-        var background = !Enabled
-            ? restingColor
-            : isPressed
-                ? theme.ControlPressed
-                : isHovered
-                    ? theme.ControlHover
-                    : restingColor;
-        args.Graphics.Clear(background);
+        if (circularHover)
+        {
+            if (Enabled && (isPressed || isHovered))
+            {
+                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+                var circle = new Rectangle(
+                    (ClientSize.Width - diameter) / 2,
+                    (ClientSize.Height - diameter) / 2,
+                    diameter,
+                    diameter);
+                using var brush = new SolidBrush(isPressed ? theme.ControlPressed : theme.ControlHover);
+                args.Graphics.FillEllipse(brush, circle);
+            }
+        }
+        else
+        {
+            var restingColor = restingBackground ?? theme.BarBackground;
+            var background = !Enabled
+                ? restingColor
+                : isPressed
+                    ? theme.ControlPressed
+                    : isHovered
+                        ? theme.ControlHover
+                        : restingColor;
+            args.Graphics.Clear(background);
+        }
 
         var textColor = Enabled
             ? enabledForeground ?? theme.BarForeground
