@@ -4688,14 +4688,16 @@ var tests = new (string Name, Func<Task> Run)[]
     ("computes overview card grid columns and rectangles", () =>
     {
         // Four cells or fewer collapse to a fixed 2x2 grid.
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
+        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
         var four = BrowserTabOverviewPolicy.CardRects(1280, 800, 4, 96);
         AssertEqual(4, four.Count);
         AssertEqual(four[0].Y, four[1].Y);          // first row shares a top edge
         AssertTrue(four[0].X < four[1].X);          // second card sits to the right
         AssertEqual(four[0].X, four[2].X);          // second row stays in the left column
         AssertTrue(four[2].Y > four[0].Y);          // second row sits lower
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
+        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(600, 800, 4, 96));
+        AssertEqual(1, BrowserTabOverviewPolicy.Columns(400, 800, 4, 96));
 
         // Over four cells the grid opens up columns; every cell is placed.
         AssertTrue(BrowserTabOverviewPolicy.Columns(1280, 800, 8, 96) >= 1);

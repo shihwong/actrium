@@ -32,6 +32,7 @@ internal sealed class BrowserTabStrip : Panel
     private int dragGrabOffsetX;
     private float dragOriginX;
     private bool dragging;
+    private bool isAddressEditing;
     private int dropIndex;
     private Guid? hoveredGroupId;
     private Guid? hoverMergeTabId;
@@ -103,6 +104,14 @@ internal sealed class BrowserTabStrip : Panel
         => UpdateTabs(nextTabs, groups, selected);
 
     public void RevealActiveTab() => ArrangeTabs(reveal: true);
+
+    public void SetAddressEditing(bool editing)
+    {
+        if (isAddressEditing == editing)
+            return;
+        isAddressEditing = editing;
+        Invalidate();
+    }
 
     private void ArrangeTabs(bool reveal)
     {
@@ -189,17 +198,17 @@ internal sealed class BrowserTabStrip : Panel
 
     private int MeasureGroupHeaderWidth(BrowserTabGroupHeader group)
     {
-        var count = tabs.Count(t => t.GroupId == group.Id);
-        var countText = count.ToString();
-        var countWidth = TextRenderer.MeasureText(countText, Font).Width;
+        var showCount = group.IsCollapsed;
+        var countWidth = showCount ? TextRenderer.MeasureText(tabs.Count(t => t.GroupId == group.Id).ToString(), Font).Width : 0;
         if (string.IsNullOrEmpty(group.Name))
         {
-            return Scale(24) + countWidth + Scale(8);
+            return showCount ? Scale(24) + countWidth + Scale(8) : Scale(26);
         }
         var displayName = group.Name.Length > 10 ? group.Name[..10] + "…" : group.Name;
         using var boldFont = new Font(Font, FontStyle.Bold);
         var nameWidth = TextRenderer.MeasureText(displayName, boldFont).Width;
-        return Math.Clamp(Scale(28) + nameWidth + countWidth + Scale(10), Scale(76), Scale(176));
+        var extra = showCount ? countWidth + Scale(10) : Scale(8);
+        return Math.Clamp(Scale(24) + nameWidth + extra, Scale(56), Scale(176));
     }
 
     private int ContentWidth
@@ -406,7 +415,8 @@ internal sealed class BrowserTabStrip : Panel
 
     private void DrawGroupHeader(Graphics graphics, Rectangle bounds, BrowserTabGroupHeader group)
     {
-        var count = tabs.Count(t => t.GroupId == group.Id);
+        var showCount = group.IsCollapsed;
+        var count = showCount ? tabs.Count(t => t.GroupId == group.Id) : 0;
         var chevron = group.IsCollapsed ? "▸" : "▾";
         var x = bounds.Left + Scale(6);
 
@@ -419,16 +429,19 @@ internal sealed class BrowserTabStrip : Panel
         {
             var displayName = group.Name.Length > 10 ? group.Name[..10] + "…" : group.Name;
             using var boldFont = new Font(Font, FontStyle.Bold);
-            var countWidth = TextRenderer.MeasureText(count.ToString(), Font).Width + Scale(6);
-            var nameRect = new Rectangle(x, bounds.Top, Math.Max(0, bounds.Right - countWidth - x), bounds.Height);
+            var trailingWidth = showCount ? TextRenderer.MeasureText(count.ToString(), Font).Width + Scale(6) : Scale(4);
+            var nameRect = new Rectangle(x, bounds.Top, Math.Max(0, bounds.Right - trailingWidth - x), bounds.Height);
             TextRenderer.DrawText(graphics, displayName, boldFont, nameRect, theme.BarForeground,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             x = nameRect.Right + Scale(2);
         }
 
-        var countRect = new Rectangle(x, bounds.Top, Math.Max(0, bounds.Right - Scale(4) - x), bounds.Height);
-        TextRenderer.DrawText(graphics, count.ToString(), Font, countRect, theme.BarForegroundMuted,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        if (showCount)
+        {
+            var countRect = new Rectangle(x, bounds.Top, Math.Max(0, bounds.Right - Scale(4) - x), bounds.Height);
+            TextRenderer.DrawText(graphics, count.ToString(), Font, countRect, theme.BarForegroundMuted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
     }
 
     private void DrawTab(Graphics graphics, Rectangle bounds, BrowserTabHeader tab, bool hovered, bool isFloating)
@@ -438,7 +451,10 @@ internal sealed class BrowserTabStrip : Panel
             ? theme.TabActiveBackground
             : active ? theme.TabActiveBackground : hovered ? theme.ControlHover : theme.SidebarBackground;
         using var plate = new SolidBrush(fillColor);
-        using var outline = new Pen(isFloating ? theme.Accent : theme.Border, isFloating ? Math.Max(1.5f, Scale(1)) : 1f);
+        var showInputBlueBorder = active && isAddressEditing && !isFloating;
+        var borderColor = showInputBlueBorder ? theme.Accent : theme.Border;
+        var borderWidth = showInputBlueBorder ? Math.Max(2f, Scale(2)) : 1f;
+        using var outline = new Pen(borderColor, borderWidth);
         using var path = RoundedTab(Rectangle.Inflate(bounds, -1, -1));
         graphics.FillPath(plate, path);
         if (active || isFloating)
@@ -537,6 +553,8 @@ internal sealed class BrowserTabStrip : Panel
                 || Math.Abs(args.Y - pressPoint.Y) >= threshold.Height / 2;
             if (dragging)
             {
+                if (pressedTabId is { } dragId && activeTabId != dragId)
+                    TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(dragId));
                 edgeScroll.Enabled = true;
                 StartAnimationIfNeeded();
             }

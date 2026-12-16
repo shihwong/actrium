@@ -244,6 +244,7 @@ internal sealed partial class MainForm : Form
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+    private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_CAPTION_COLOR = 35;
     private const int DWMWA_TEXT_COLOR = 36;
 
@@ -391,6 +392,7 @@ internal sealed partial class MainForm : Form
 
         var captionColor = ToColorRef(theme.WindowBackground);
         _ = DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+        _ = DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref captionColor, sizeof(int));
         var textColor = ToColorRef(theme.BarForeground);
         _ = DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
     }

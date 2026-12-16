@@ -86,6 +86,8 @@ internal sealed class BrowserToolbar : UserControl
         reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
+        addressBox.GotFocus += (_, _) => TabStrip.SetAddressEditing(true);
+        addressBox.LostFocus += (_, _) => TabStrip.SetAddressEditing(false);
 
         ApplyTheme(BrowserTheme.Light);
         SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
