@@ -243,6 +243,8 @@ internal sealed partial class MainForm : Form
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+    private const int DWMWA_CAPTION_COLOR = 35;
+    private const int DWMWA_TEXT_COLOR = 36;
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -268,7 +270,7 @@ internal sealed partial class MainForm : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
-        ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current.IsDark);
+        ApplyImmersiveTitleBar(BrowserThemeManager.Instance.Current);
     }
 
     private void OnSystemThemeChanged(object? sender, EventArgs args)
@@ -296,8 +298,12 @@ internal sealed partial class MainForm : Form
         ToolStripManager.Renderer = new BrowserToolStripRenderer(theme);
         appMenu.ApplyTheme(theme);
         contentHost.BackColor = theme.WindowBackground;
-        var pageInset = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageInset, DeviceDpi);
-        contentHost.Padding = new Padding(pageInset);
+        var dpi = DeviceDpi;
+        contentHost.Padding = new Padding(
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageSideInset, dpi),
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageTopInset, dpi),
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageSideInset, dpi),
+            BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.PageBottomInset, dpi));
         toolbar.ApplyTheme(theme);
         findBar.ApplyTheme(theme);
         startPage.ApplyTheme(theme);
@@ -305,7 +311,7 @@ internal sealed partial class MainForm : Form
         statusOverlay.ApplyTheme(theme);
         contentHost.PerformLayout();
         ApplyPageRegions();
-        ApplyImmersiveTitleBar(theme.IsDark);
+        ApplyImmersiveTitleBar(theme);
         foreach (var tab in tabs)
         {
             ApplyWebViewColorScheme(tab, theme);
@@ -364,20 +370,31 @@ internal sealed partial class MainForm : Form
         previous?.Dispose();
     }
 
-    /// <summary>Dark caption bar: attribute 20, with the pre-20H1 fallback 19.</summary>
-    private void ApplyImmersiveTitleBar(bool isDark)
+    /// <summary>
+    /// Themes the native caption bar: immersive dark mode (attribute 20,
+    /// pre-20H1 fallback 19) plus Windows 11 caption/text colors matched to
+    /// the window background and bar foreground.
+    /// </summary>
+    private void ApplyImmersiveTitleBar(BrowserTheme theme)
     {
         if (!IsHandleCreated)
         {
             return;
         }
 
-        var value = isDark ? 1 : 0;
+        var value = theme.IsDark ? 1 : 0;
         if (DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int)) != 0)
         {
             _ = DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref value, sizeof(int));
         }
+
+        var captionColor = ToColorRef(theme.WindowBackground);
+        _ = DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+        var textColor = ToColorRef(theme.BarForeground);
+        _ = DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
     }
+
+    private static int ToColorRef(Color color) => color.R | (color.G << 8) | (color.B << 16);
 
     private static void ApplyWebViewColorScheme(BrowserTab tab, BrowserTheme theme)
     {

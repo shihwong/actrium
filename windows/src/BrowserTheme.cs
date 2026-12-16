@@ -102,7 +102,7 @@ internal sealed class BrowserTheme
         isDark: true,
         windowBackground: Color.FromArgb(32, 33, 36),
         pageBackground: Color.FromArgb(30, 31, 34),
-        barBackground: Color.FromArgb(41, 42, 45),
+        barBackground: Color.FromArgb(32, 33, 36),
         barForeground: Color.FromArgb(232, 234, 237),
         barForegroundMuted: Color.FromArgb(154, 160, 166),
         controlHover: Color.FromArgb(60, 64, 67),
@@ -183,7 +183,9 @@ internal sealed class BrowserTheme
         public const int FindBarHeight = 40;
         public const int InputHeight = 28;
         public const int BorderThickness = 1;
-        public const int PageInset = 4;
+        public const int PageTopInset = 4;
+        public const int PageSideInset = 10;
+        public const int PageBottomInset = 10;
         public const int PageCornerRadius = 8;
 
         /// <summary>Scales a 96-DPI base value to the given DPI, rounding half away from zero.</summary>
