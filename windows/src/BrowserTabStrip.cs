@@ -6,23 +6,50 @@ namespace Actrium.Windows;
 
 internal sealed class BrowserTabStrip : Panel
 {
+    private const int GroupTintAlpha = 51;             // 20% opacity (macOS groupTintOpacity = 0.2)
+    private const int GroupDropTargetBorderAlpha = 128; // 50% opacity (macOS groupDropTargetBorderOpacity = 0.5)
+
     private readonly ContextMenuStrip tabMenu = new();
     private readonly System.Windows.Forms.Timer edgeScroll = new() { Interval = 60 };
+    private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
+
     private IReadOnlyList<BrowserTabHeader> tabs = [];
+    private IReadOnlyList<BrowserTabGroupHeader> groups = [];
+    private Dictionary<Guid, BrowserTabGroupHeader> groupMap = [];
+
     private Rectangle[] slots = [];
+    private bool[] slotVisible = [];
+    private readonly Dictionary<Guid, float> visualTabX = [];
+    private readonly Dictionary<Guid, Rectangle> groupHeaderRects = [];
+    private readonly Dictionary<Guid, Rectangle> groupAreaRects = [];
+
     private BrowserTheme theme = BrowserTheme.Light;
     private Guid? activeTabId;
     private Guid? pressedTabId;
+    private Guid? pressedGroupId;
     private Guid? menuTabId;
     private Point pressPoint;
+    private int dragGrabOffsetX;
+    private float dragOriginX;
     private bool dragging;
     private int dropIndex;
+    private Guid? hoveredGroupId;
+    private Guid? hoverMergeTabId;
     private int offset;
 
     public event EventHandler<BrowserTabRequestedEventArgs>? TabSelected;
     public event EventHandler<BrowserTabRequestedEventArgs>? TabCloseRequested;
     public event EventHandler<BrowserTabRequestedEventArgs>? OtherTabsCloseRequested;
     public event EventHandler<BrowserTabMoveEventArgs>? TabMoveRequested;
+    public event EventHandler<BrowserTabGroupWithTabEventArgs>? TabGroupWithTabRequested;
+    public event EventHandler<BrowserTabRequestedEventArgs>? GroupCreateFromTabRequested;
+    public event EventHandler<BrowserTabGroupAssignEventArgs>? TabAddToGroupRequested;
+    public event EventHandler<BrowserTabRequestedEventArgs>? TabRemoveFromGroupRequested;
+    public event EventHandler<BrowserTabGroupRequestedEventArgs>? GroupToggleCollapseRequested;
+    public event EventHandler<BrowserTabGroupUpdateEventArgs>? GroupUpdateRequested;
+    public event EventHandler<BrowserTabGroupRequestedEventArgs>? GroupNewTabRequested;
+    public event EventHandler<BrowserTabGroupRequestedEventArgs>? GroupUngroupRequested;
+    public event EventHandler<BrowserTabGroupRequestedEventArgs>? GroupCloseRequested;
     public event EventHandler? ActiveBoundsChanged;
 
     public BrowserTabStrip()
@@ -31,9 +58,8 @@ internal sealed class BrowserTabStrip : Panel
         AccessibleName = BrowserStrings.Get("tab.list");
         SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
-        tabMenu.Items.Add(BrowserStrings.Get("menu.closeTab"), null, (_, _) => RequestMenuClose(otherTabs: false));
-        tabMenu.Items.Add(BrowserStrings.Get("menu.closeOtherTabs"), null, (_, _) => RequestMenuClose(otherTabs: true));
         edgeScroll.Tick += (_, _) => ScrollDuringDrag();
+        animTimer.Tick += (_, _) => StepAnimation();
     }
 
     public Rectangle ActiveBounds
@@ -41,7 +67,14 @@ internal sealed class BrowserTabStrip : Panel
         get
         {
             var index = FindTab(activeTabId);
-            return index >= 0 && index < slots.Length ? VisibleSlot(index) : Rectangle.Empty;
+            if (index < 0 || index >= slots.Length || !slotVisible[index])
+                return Rectangle.Empty;
+            if (dragging && pressedTabId == activeTabId)
+            {
+                var baseRect = slots[index];
+                return new Rectangle((int)Math.Round(dragOriginX), baseRect.Top, baseRect.Width, baseRect.Height);
+            }
+            return VisibleSlot(index);
         }
     }
 
@@ -53,13 +86,21 @@ internal sealed class BrowserTabStrip : Panel
         ArrangeTabs(reveal: true);
     }
 
-    public void UpdateTabs(IReadOnlyList<BrowserTabHeader> nextTabs, Guid? selected)
+    public void UpdateTabs(
+        IReadOnlyList<BrowserTabHeader> nextTabs,
+        IReadOnlyList<BrowserTabGroupHeader> nextGroups,
+        Guid? selected)
     {
         var reveal = activeTabId != selected;
         tabs = nextTabs;
+        groups = nextGroups;
+        groupMap = nextGroups.ToDictionary(g => g.Id);
         activeTabId = selected;
         ArrangeTabs(reveal);
     }
+
+    public void UpdateTabs(IReadOnlyList<BrowserTabHeader> nextTabs, Guid? selected)
+        => UpdateTabs(nextTabs, groups, selected);
 
     public void RevealActiveTab() => ArrangeTabs(reveal: true);
 
@@ -69,20 +110,117 @@ internal sealed class BrowserTabStrip : Panel
         var widths = BrowserToolbarLayoutPolicy.TabWidths(preferred, FindTab(activeTabId), Width, DeviceDpi);
         var gap = BrowserToolbarLayoutPolicy.TabGap(DeviceDpi);
         var height = Scale(BrowserTheme.Metrics.TabRowHeight);
+        var top = (Height - height) / 2;
+
+        slots = new Rectangle[tabs.Count];
+        slotVisible = new bool[tabs.Count];
+        groupHeaderRects.Clear();
+        groupAreaRects.Clear();
+
         var left = 0;
-        slots = new Rectangle[widths.Length];
-        for (var index = 0; index < widths.Length; index++)
+        Guid? openGroupId = null;
+        var openGroupStart = 0;
+
+        void CloseGroupArea(int rightEdge)
         {
-            slots[index] = new Rectangle(left, (Height - height) / 2, widths[index], height);
+            if (openGroupId is { } gid)
+            {
+                groupAreaRects[gid] = new Rectangle(openGroupStart, top, Math.Max(0, rightEdge - openGroupStart), height);
+                openGroupId = null;
+            }
+        }
+
+        for (var index = 0; index < tabs.Count; index++)
+        {
+            var tab = tabs[index];
+            var gid = tab.GroupId is { } g && groupMap.ContainsKey(g) ? g : (Guid?)null;
+
+            if (gid != openGroupId)
+            {
+                if (openGroupId is not null)
+                {
+                    CloseGroupArea(Math.Max(openGroupStart, left - gap));
+                    left += Scale(4);
+                }
+
+                if (gid is { } newGid)
+                {
+                    openGroupId = newGid;
+                    openGroupStart = left;
+                    var group = groupMap[newGid];
+                    var headerWidth = MeasureGroupHeaderWidth(group);
+                    groupHeaderRects[newGid] = new Rectangle(left, top, headerWidth, height);
+                    left += headerWidth + gap;
+                }
+            }
+
+            if (gid is { } activeGid && groupMap[activeGid].IsCollapsed)
+            {
+                slotVisible[index] = false;
+                slots[index] = new Rectangle(groupHeaderRects[activeGid].Left, top, 0, height);
+                continue;
+            }
+
+            slotVisible[index] = true;
+            slots[index] = new Rectangle(left, top, widths[index], height);
             left += widths[index] + gap;
         }
 
-        if (reveal && FindTab(activeTabId) is var active && active >= 0)
+        if (openGroupId is not null)
+        {
+            CloseGroupArea(Math.Max(openGroupStart, left - gap));
+        }
+
+        // Sync visual animation positions for newly added tabs.
+        var currentIds = new HashSet<Guid>(tabs.Select(t => t.Id));
+        foreach (var stale in visualTabX.Keys.Where(id => !currentIds.Contains(id)).ToList())
+            visualTabX.Remove(stale);
+        for (var index = 0; index < tabs.Count; index++)
+        {
+            if (!visualTabX.ContainsKey(tabs[index].Id))
+                visualTabX[tabs[index].Id] = slots[index].Left;
+        }
+
+        if (reveal && FindTab(activeTabId) is var active && active >= 0 && slotVisible[active])
             offset = BrowserToolbarLayoutPolicy.CenterOffset(ContentWidth, Width, slots[active]);
         SetOffset(offset);
+        StartAnimationIfNeeded();
     }
 
-    private int ContentWidth => slots.Length == 0 ? 0 : slots[^1].Right;
+    private int MeasureGroupHeaderWidth(BrowserTabGroupHeader group)
+    {
+        var count = tabs.Count(t => t.GroupId == group.Id);
+        var countText = count.ToString();
+        var countWidth = TextRenderer.MeasureText(countText, Font).Width;
+        if (string.IsNullOrEmpty(group.Name))
+        {
+            return Scale(24) + countWidth + Scale(8);
+        }
+        var displayName = group.Name.Length > 10 ? group.Name[..10] + "…" : group.Name;
+        using var boldFont = new Font(Font, FontStyle.Bold);
+        var nameWidth = TextRenderer.MeasureText(displayName, boldFont).Width;
+        return Math.Clamp(Scale(28) + nameWidth + countWidth + Scale(10), Scale(76), Scale(176));
+    }
+
+    private int ContentWidth
+    {
+        get
+        {
+            var maxRight = 0;
+            for (var i = 0; i < slots.Length; i++)
+            {
+                if (slotVisible[i] && slots[i].Right > maxRight)
+                    maxRight = slots[i].Right;
+            }
+            foreach (var rect in groupAreaRects.Values)
+            {
+                if (rect.Right > maxRight)
+                    maxRight = rect.Right;
+            }
+            return maxRight;
+        }
+    }
+
     private int Scale(int value) => BrowserTheme.Metrics.Scale(value, DeviceDpi);
 
     private int FindTab(Guid? id)
@@ -98,23 +236,85 @@ internal sealed class BrowserTabStrip : Panel
     private Rectangle VisibleSlot(int index)
     {
         var bounds = slots[index];
+        if (visualTabX.TryGetValue(tabs[index].Id, out var vx))
+            bounds = new Rectangle((int)Math.Round(vx), bounds.Top, bounds.Width, bounds.Height);
         bounds.Offset(-offset, 0);
         return bounds;
     }
 
-    private IReadOnlyList<Rectangle> VisibleSlots()
+    private Rectangle TargetSlot(int index)
     {
-        var visible = new Rectangle[slots.Length];
-        for (var index = 0; index < slots.Length; index++)
-            visible[index] = VisibleSlot(index);
-        return visible;
+        var bounds = slots[index];
+        if (!dragging || hoverMergeTabId is not null)
+            return bounds;
+
+        var source = FindTab(pressedTabId);
+        if (source < 0 || index == source || !slotVisible[index])
+            return bounds;
+
+        // Pre-drop slot shifting: open a gap at dropIndex while dragging.
+        var shift = slots[source].Width + BrowserToolbarLayoutPolicy.TabGap(DeviceDpi);
+        if (source < dropIndex && index > source && index <= dropIndex)
+            bounds.Offset(-shift, 0);
+        else if (source > dropIndex && index >= dropIndex && index < source)
+            bounds.Offset(shift, 0);
+        return bounds;
+    }
+
+    private void StartAnimationIfNeeded()
+    {
+        if (!animTimer.Enabled)
+            animTimer.Start();
+    }
+
+    private void StepAnimation()
+    {
+        var anyMoving = false;
+        for (var index = 0; index < tabs.Count; index++)
+        {
+            if (!slotVisible[index])
+                continue;
+            var id = tabs[index].Id;
+            if (dragging && pressedTabId == id)
+                continue;
+            var targetX = (float)TargetSlot(index).Left;
+            if (!visualTabX.TryGetValue(id, out var currentX))
+                currentX = targetX;
+            var diff = targetX - currentX;
+            if (Math.Abs(diff) < 0.75f)
+            {
+                visualTabX[id] = targetX;
+            }
+            else
+            {
+                visualTabX[id] = currentX + diff * 0.28f;
+                anyMoving = true;
+            }
+        }
+
+        if (!anyMoving && !dragging)
+            animTimer.Stop();
+        ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
+        Invalidate();
+    }
+
+    private Guid? HitTestGroupHeader(Point point)
+    {
+        foreach (var (gid, rect) in groupHeaderRects)
+        {
+            var visible = rect;
+            visible.Offset(-offset, 0);
+            if (visible.Contains(point))
+                return gid;
+        }
+        return null;
     }
 
     private int HitTest(Point point)
     {
         for (var index = 0; index < slots.Length; index++)
         {
-            if (VisibleSlot(index).Contains(point))
+            if (slotVisible[index] && VisibleSlot(index).Contains(point))
                 return index;
         }
         return -1;
@@ -138,103 +338,110 @@ internal sealed class BrowserTabStrip : Panel
         base.OnPaint(args);
         args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-        var visible = VisibleSlots();
-        var leading = BrowserToolbarLayoutPolicy.LeadingFold(visible, DeviceDpi);
-        var trailing = BrowserToolbarLayoutPolicy.TrailingFold(visible, Width, DeviceDpi);
-        var leadingIndex = leading?.Index ?? -1;
-        var trailingIndex = trailing?.Index ?? -1;
-
-        var hover = HitTest(PointToClient(MousePosition));
-        for (var index = 0; index < slots.Length; index++)
+        // 1. Paint tab group background washes & borders (macOS 20% fill, 2dp border; 50% border on drop hover).
+        foreach (var group in groups)
         {
-            if (index == leadingIndex || index == trailingIndex)
-                continue; // drawn pinned below
-            var bounds = visible[index];
-            if (bounds.IntersectsWith(args.ClipRectangle))
-                DrawTab(args.Graphics, bounds, tabs[index], hover == index);
-        }
+            if (!groupAreaRects.TryGetValue(group.Id, out var area))
+                continue;
+            var visibleArea = area;
+            visibleArea.Offset(-offset, 0);
+            if (visibleArea.Width <= 0 || !visibleArea.IntersectsWith(args.ClipRectangle))
+                continue;
 
-        if (leading is { } leadingFold)
-            DrawFoldedEdge(args.Graphics, visible, leadingFold);
-        if (trailing is { } trailingFold)
-            DrawFoldedEdge(args.Graphics, visible, trailingFold);
+            var isDropTarget = dragging && hoveredGroupId == group.Id;
+            using var washBrush = new SolidBrush(BrowserTabGroupColors.ToTint(group.Color, GroupTintAlpha));
+            using var areaPath = RoundedTab(Rectangle.Inflate(visibleArea, -1, -1));
+            args.Graphics.FillPath(washBrush, areaPath);
 
-        if (dragging && FindTab(pressedTabId) is var source && source >= 0
-            && dropIndex < slots.Length && source != dropIndex)
-            DrawDropMarker(args.Graphics, source);
-    }
+            var borderAlpha = isDropTarget ? GroupDropTargetBorderAlpha : GroupTintAlpha;
+            var borderWidth = Math.Max(1.5f, Scale(2));
+            using var borderPen = new Pen(BrowserTabGroupColors.ToTint(group.Color, borderAlpha), borderWidth);
+            args.Graphics.DrawPath(borderPen, areaPath);
 
-    /// <summary>
-    /// Pins an overflowing tab at the strip edge and, unless it is the active
-    /// tab, draws one 1px-spaced "C" side contour per accumulated tab (macOS
-    /// #589 accordion). Only the strip the adjacent tab leaves exposed is
-    /// painted — the same region <see cref="HitFolded"/> claims — so a
-    /// neighbour slid over the pinned tab keeps its click target.
-    /// </summary>
-    private void DrawFoldedEdge(Graphics graphics, IReadOnlyList<Rectangle> visible, BrowserToolbarLayoutPolicy.FoldEdge fold)
-    {
-        var bounds = BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, fold);
-        if (bounds.Width <= 0 || bounds.Height <= 0)
-            return;
-
-        var pinned = BrowserToolbarLayoutPolicy.PinnedTabBounds(visible[fold.Index], fold);
-        var tab = tabs[fold.Index];
-        var state = graphics.Save();
-        graphics.SetClip(bounds);
-        DrawTab(graphics, pinned, tab, hovered: false);
-
-        if (tab.Id != activeTabId)
-        {
-            var offsets = BrowserToolbarLayoutPolicy.StackOffsets(fold.StackDepth, DeviceDpi);
-            if (offsets.Length > 0)
+            if (groupHeaderRects.TryGetValue(group.Id, out var headerRect))
             {
-                var cap = BrowserToolbarLayoutPolicy.StackCapWidth(DeviceDpi);
-                var capRegion = fold.Leading
-                    ? new Rectangle(pinned.Left, pinned.Top, cap, pinned.Height)
-                    : new Rectangle(pinned.Right - cap, pinned.Top, cap, pinned.Height);
-                var contourClip = Rectangle.Intersect(bounds, capRegion);
-                if (contourClip.Width > 0 && contourClip.Height > 0)
-                {
-                    graphics.SetClip(contourClip);
-                    using var pen = new Pen(theme.Border, 1);
-                    foreach (var offset in offsets)
-                    {
-                        var dx = (int)Math.Round(offset) * (fold.Leading ? 1 : -1);
-                        var contour = Rectangle.Inflate(pinned, -1, -1);
-                        contour.Offset(dx, 0);
-                        using var path = RoundedTab(contour);
-                        graphics.DrawPath(pen, path);
-                    }
-                }
+                var visibleHeader = headerRect;
+                visibleHeader.Offset(-offset, 0);
+                DrawGroupHeader(args.Graphics, visibleHeader, group);
             }
         }
-        graphics.Restore(state);
+
+        // 2. Paint all non-dragged visible tabs.
+        var hover = dragging ? -1 : HitTest(PointToClient(MousePosition));
+        var draggedIndex = dragging ? FindTab(pressedTabId) : -1;
+
+        for (var index = 0; index < slots.Length; index++)
+        {
+            if (!slotVisible[index] || index == draggedIndex)
+                continue;
+            var bounds = VisibleSlot(index);
+            if (!bounds.IntersectsWith(args.ClipRectangle))
+                continue;
+
+            var tab = tabs[index];
+            DrawTab(args.Graphics, bounds, tab, hover == index, isFloating: false);
+
+            // Highlight target tab when hovering center zone to auto-create/join a group.
+            if (dragging && hoverMergeTabId == tab.Id)
+            {
+                var mergeColor = tab.GroupId is { } tg && groupMap.TryGetValue(tg, out var grp)
+                    ? BrowserTabGroupColors.ToColor(grp.Color)
+                    : BrowserTabGroupColors.ToColor(BrowserTabGroupColor.Blue);
+                using var mergeWash = new SolidBrush(Color.FromArgb(40, mergeColor));
+                using var mergePen = new Pen(Color.FromArgb(200, mergeColor), Math.Max(2f, Scale(2)));
+                using var path = RoundedTab(Rectangle.Inflate(bounds, -1, -1));
+                args.Graphics.FillPath(mergeWash, path);
+                args.Graphics.DrawPath(mergePen, path);
+            }
+        }
+
+        // 3. Paint the dragged tab floating on top following the mouse cursor.
+        if (draggedIndex >= 0 && draggedIndex < slots.Length && slotVisible[draggedIndex])
+        {
+            var baseRect = slots[draggedIndex];
+            var floatingBounds = new Rectangle((int)Math.Round(dragOriginX), baseRect.Top, baseRect.Width, baseRect.Height);
+            DrawTab(args.Graphics, floatingBounds, tabs[draggedIndex], hovered: true, isFloating: true);
+        }
     }
 
-    private BrowserToolbarLayoutPolicy.FoldEdge? HitFolded(Point location)
+    private void DrawGroupHeader(Graphics graphics, Rectangle bounds, BrowserTabGroupHeader group)
     {
-        var visible = VisibleSlots();
-        if (BrowserToolbarLayoutPolicy.LeadingFold(visible, DeviceDpi) is { } leading
-            && BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, leading).Contains(location))
+        var count = tabs.Count(t => t.GroupId == group.Id);
+        var chevron = group.IsCollapsed ? "▸" : "▾";
+        var x = bounds.Left + Scale(6);
+
+        var chevronRect = new Rectangle(x, bounds.Top, Scale(14), bounds.Height);
+        TextRenderer.DrawText(graphics, chevron, Font, chevronRect, theme.BarForeground,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        x += Scale(15);
+
+        if (!string.IsNullOrEmpty(group.Name))
         {
-            return leading;
+            var displayName = group.Name.Length > 10 ? group.Name[..10] + "…" : group.Name;
+            using var boldFont = new Font(Font, FontStyle.Bold);
+            var countWidth = TextRenderer.MeasureText(count.ToString(), Font).Width + Scale(6);
+            var nameRect = new Rectangle(x, bounds.Top, Math.Max(0, bounds.Right - countWidth - x), bounds.Height);
+            TextRenderer.DrawText(graphics, displayName, boldFont, nameRect, theme.BarForeground,
+                TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            x = nameRect.Right + Scale(2);
         }
-        if (BrowserToolbarLayoutPolicy.TrailingFold(visible, Width, DeviceDpi) is { } trailing
-            && BrowserToolbarLayoutPolicy.FoldedTabBounds(visible, trailing).Contains(location))
-        {
-            return trailing;
-        }
-        return null;
+
+        var countRect = new Rectangle(x, bounds.Top, Math.Max(0, bounds.Right - Scale(4) - x), bounds.Height);
+        TextRenderer.DrawText(graphics, count.ToString(), Font, countRect, theme.BarForegroundMuted,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 
-    private void DrawTab(Graphics graphics, Rectangle bounds, BrowserTabHeader tab, bool hovered)
+    private void DrawTab(Graphics graphics, Rectangle bounds, BrowserTabHeader tab, bool hovered, bool isFloating)
     {
         var active = activeTabId == tab.Id;
-        using var plate = new SolidBrush(active ? theme.TabActiveBackground : hovered ? theme.ControlHover : theme.SidebarBackground);
-        using var outline = new Pen(theme.Border);
+        var fillColor = isFloating
+            ? theme.TabActiveBackground
+            : active ? theme.TabActiveBackground : hovered ? theme.ControlHover : theme.SidebarBackground;
+        using var plate = new SolidBrush(fillColor);
+        using var outline = new Pen(isFloating ? theme.Accent : theme.Border, isFloating ? Math.Max(1.5f, Scale(1)) : 1f);
         using var path = RoundedTab(Rectangle.Inflate(bounds, -1, -1));
         graphics.FillPath(plate, path);
-        if (active)
+        if (active || isFloating)
             graphics.DrawPath(outline, path);
 
         var iconSize = Scale(15);
@@ -254,6 +461,11 @@ internal sealed class BrowserTabStrip : Panel
     {
         var diameter = Math.Min(Scale(14), Math.Min(bounds.Width, bounds.Height));
         var path = new GraphicsPath();
+        if (diameter <= 0)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
         path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
         path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
         path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
@@ -276,19 +488,24 @@ internal sealed class BrowserTabStrip : Panel
         graphics.DrawLine(pen, bounds.Left, bounds.Top + bounds.Height / 2, bounds.Right, bounds.Top + bounds.Height / 2);
     }
 
-    private void DrawDropMarker(Graphics graphics, int source)
-    {
-        var bounds = VisibleSlot(dropIndex);
-        var x = dropIndex < source ? bounds.Left : bounds.Right;
-        using var pen = new Pen(theme.Accent, Scale(2));
-        graphics.DrawLine(pen, x, bounds.Top + Scale(3), x, bounds.Bottom - Scale(3));
-    }
-
     protected override void OnMouseDown(MouseEventArgs args)
     {
         base.OnMouseDown(args);
-        if (HitFolded(args.Location) is not null)
-            return; // folded edge peels open on release; not a drag target
+
+        if (HitTestGroupHeader(args.Location) is { } gid)
+        {
+            if (args.Button == MouseButtons.Right)
+            {
+                OpenGroupEditor(gid);
+                return;
+            }
+            if (args.Button == MouseButtons.Left)
+            {
+                pressedGroupId = gid;
+                pressPoint = args.Location;
+                return;
+            }
+        }
 
         var index = HitTest(args.Location);
         if (index < 0)
@@ -303,6 +520,9 @@ internal sealed class BrowserTabStrip : Panel
         {
             pressedTabId = tabs[index].Id;
             pressPoint = args.Location;
+            var visible = VisibleSlot(index);
+            dragGrabOffsetX = args.X - visible.Left;
+            dragOriginX = visible.Left;
             Capture = true;
         }
     }
@@ -315,9 +535,21 @@ internal sealed class BrowserTabStrip : Panel
             var threshold = SystemInformation.DragSize;
             dragging = Math.Abs(args.X - pressPoint.X) >= threshold.Width / 2
                 || Math.Abs(args.Y - pressPoint.Y) >= threshold.Height / 2;
-            edgeScroll.Enabled = dragging;
+            if (dragging)
+            {
+                edgeScroll.Enabled = true;
+                StartAnimationIfNeeded();
+            }
         }
-        UpdateDragTarget(args.X);
+
+        if (dragging && FindTab(pressedTabId) is var source && source >= 0)
+        {
+            var tabWidth = slots[source].Width;
+            dragOriginX = Math.Clamp(args.X - dragGrabOffsetX, 0, Math.Max(0, Width - tabWidth));
+            UpdateDragTarget(args.X);
+            ActiveBoundsChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         Invalidate();
     }
 
@@ -330,10 +562,21 @@ internal sealed class BrowserTabStrip : Panel
     protected override void OnMouseUp(MouseEventArgs args)
     {
         base.OnMouseUp(args);
-        if (!dragging && HitFolded(args.Location) is { } folded)
+
+        if (pressedGroupId is { } gid)
         {
-            // First click on a folded edge only reveals that tab (macOS #589).
-            SetOffset(BrowserToolbarLayoutPolicy.CenterOffset(ContentWidth, Width, slots[folded.Index]));
+            pressedGroupId = null;
+            if (args.Button == MouseButtons.Left && HitTestGroupHeader(args.Location) == gid
+                && groupHeaderRects.TryGetValue(gid, out var headerRect))
+            {
+                var visibleHeader = headerRect;
+                visibleHeader.Offset(-offset, 0);
+                // Clicking the chevron (left 22dp) toggles collapse; clicking the label/count opens the editor.
+                if (args.X <= visibleHeader.Left + Scale(22))
+                    GroupToggleCollapseRequested?.Invoke(this, new BrowserTabGroupRequestedEventArgs(gid));
+                else
+                    OpenGroupEditor(gid);
+            }
             return;
         }
 
@@ -343,13 +586,24 @@ internal sealed class BrowserTabStrip : Panel
         if (args.Button != MouseButtons.Left || pressedTabId is not Guid id)
             return;
 
-        var move = dragging && ClientRectangle.Contains(args.Location);
         var wasDragging = dragging;
+        var mergeTarget = hoverMergeTabId;
+        var targetIndex = dropIndex;
+        var targetGroup = hoveredGroupId;
+        var inside = ClientRectangle.Contains(args.Location);
         ResetDrag();
-        if (move)
-            TabMoveRequested?.Invoke(this, new BrowserTabMoveEventArgs(id, dropIndex));
+
+        if (wasDragging && inside)
+        {
+            if (mergeTarget is { } mergeId && mergeId != id)
+                TabGroupWithTabRequested?.Invoke(this, new BrowserTabGroupWithTabEventArgs(id, mergeId));
+            else
+                TabMoveRequested?.Invoke(this, new BrowserTabMoveEventArgs(id, targetIndex, targetGroup));
+        }
         else if (!wasDragging && index >= 0 && tabs[index].Id == id)
+        {
             TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(id));
+        }
     }
 
     protected override void OnMouseCaptureChanged(EventArgs args)
@@ -363,8 +617,11 @@ internal sealed class BrowserTabStrip : Panel
     {
         pressedTabId = null;
         dragging = false;
+        hoveredGroupId = null;
+        hoverMergeTabId = null;
         edgeScroll.Stop();
         Capture = false;
+        StartAnimationIfNeeded();
         Invalidate();
     }
 
@@ -382,10 +639,70 @@ internal sealed class BrowserTabStrip : Panel
         }
     }
 
-    private void UpdateDragTarget(int x)
+    private void UpdateDragTarget(int pointerX)
     {
-        if (dragging && FindTab(pressedTabId) is var source && source >= 0)
-            dropIndex = BrowserToolbarLayoutPolicy.DropIndex(slots, source, x + offset);
+        if (!dragging || FindTab(pressedTabId) is var source && source < 0)
+            return;
+
+        var contentX = pointerX + offset;
+
+        // 1. Check if pointer is squarely over the center 50% of another visible tab → auto-group target.
+        Guid? nextMergeTab = null;
+        for (var i = 0; i < tabs.Count; i++)
+        {
+            if (i == source || !slotVisible[i])
+                continue;
+            var rect = slots[i];
+            var margin = rect.Width / 4;
+            if (contentX >= rect.Left + margin && contentX <= rect.Right - margin)
+            {
+                nextMergeTab = tabs[i].Id;
+                break;
+            }
+        }
+        hoverMergeTabId = nextMergeTab;
+
+        // 2. Compute insertion index for pre-drop slot shifting.
+        dropIndex = BrowserToolbarLayoutPolicy.DropIndex(slots, source, contentX);
+
+        // 3. Determine hovered expanded group (strip-edge ungroup threshold = 8dp, matching macOS).
+        var edgeThreshold = Scale(8);
+        if (pointerX <= edgeThreshold || pointerX >= Width - edgeThreshold)
+        {
+            hoveredGroupId = null;
+        }
+        else
+        {
+            Guid? foundGroup = null;
+            foreach (var (gid, area) in groupAreaRects)
+            {
+                if (groupMap.TryGetValue(gid, out var grp) && !grp.IsCollapsed
+                    && contentX >= area.Left && contentX <= area.Right)
+                {
+                    foundGroup = gid;
+                    break;
+                }
+            }
+            hoveredGroupId = foundGroup;
+        }
+    }
+
+    private void OpenGroupEditor(Guid groupId)
+    {
+        if (!groupMap.TryGetValue(groupId, out var group)
+            || !groupHeaderRects.TryGetValue(groupId, out var rect))
+            return;
+        var visible = rect;
+        visible.Offset(-offset, 0);
+        BrowserTabGroupEditor.Show(
+            this,
+            new Point(visible.Left, visible.Bottom + Scale(4)),
+            group,
+            theme,
+            (name, color) => GroupUpdateRequested?.Invoke(this, new BrowserTabGroupUpdateEventArgs(groupId, name, color)),
+            () => GroupNewTabRequested?.Invoke(this, new BrowserTabGroupRequestedEventArgs(groupId)),
+            () => GroupUngroupRequested?.Invoke(this, new BrowserTabGroupRequestedEventArgs(groupId)),
+            () => GroupCloseRequested?.Invoke(this, new BrowserTabGroupRequestedEventArgs(groupId)));
     }
 
     protected override void OnMouseWheel(MouseEventArgs args)
@@ -407,7 +724,6 @@ internal sealed class BrowserTabStrip : Panel
         const int horizontalWheel = 0x020E;
         if (message.Msg == horizontalWheel)
         {
-            // Two-finger trackpad horizontal scroll previews the overflow.
             ScrollByWheel(-unchecked((short)(message.WParam.ToInt64() >> 16)));
             return;
         }
@@ -417,7 +733,41 @@ internal sealed class BrowserTabStrip : Panel
     private void ShowTabMenu(Guid tabId, Point location)
     {
         menuTabId = tabId;
-        tabMenu.Items[1].Enabled = tabs.Count > 1;
+        var tab = tabs.FirstOrDefault(t => t.Id == tabId);
+        tabMenu.Items.Clear();
+
+        tabMenu.Items.Add("Add to New Group", null, (_, _) =>
+            GroupCreateFromTabRequested?.Invoke(this, new BrowserTabRequestedEventArgs(tabId)));
+
+        if (groups.Count > 0)
+        {
+            var moveMenu = new ToolStripMenuItem("Move to Group");
+            foreach (var group in groups)
+            {
+                if (tab?.GroupId == group.Id)
+                    continue;
+                var label = string.IsNullOrEmpty(group.Name)
+                    ? BrowserTabGroupColors.DisplayName(group.Color)
+                    : group.Name;
+                var gid = group.Id;
+                moveMenu.DropDownItems.Add(label, null, (_, _) =>
+                    TabAddToGroupRequested?.Invoke(this, new BrowserTabGroupAssignEventArgs(tabId, gid)));
+            }
+            if (moveMenu.DropDownItems.Count > 0)
+                tabMenu.Items.Add(moveMenu);
+        }
+
+        if (tab?.GroupId is not null)
+        {
+            tabMenu.Items.Add("Remove from Group", null, (_, _) =>
+                TabRemoveFromGroupRequested?.Invoke(this, new BrowserTabRequestedEventArgs(tabId)));
+        }
+
+        tabMenu.Items.Add(new ToolStripSeparator());
+        tabMenu.Items.Add(BrowserStrings.Get("menu.closeTab"), null, (_, _) => RequestMenuClose(otherTabs: false));
+        var closeOthers = tabMenu.Items.Add(BrowserStrings.Get("menu.closeOtherTabs"), null, (_, _) => RequestMenuClose(otherTabs: true));
+        closeOthers.Enabled = tabs.Count > 1;
+
         tabMenu.Show(this, location);
     }
 
@@ -434,20 +784,51 @@ internal sealed class BrowserTabStrip : Panel
         if (disposing)
         {
             edgeScroll.Dispose();
+            animTimer.Dispose();
             tabMenu.Dispose();
         }
         base.Dispose(disposing);
     }
 }
 
-internal sealed class BrowserTabMoveEventArgs(Guid tabId, int index) : EventArgs
+internal sealed class BrowserTabMoveEventArgs(Guid tabId, int index, Guid? targetGroupId = null) : EventArgs
 {
     public Guid TabId { get; } = tabId;
     public int Index { get; } = index;
+    public Guid? TargetGroupId { get; } = targetGroupId;
+}
+
+internal sealed class BrowserTabGroupWithTabEventArgs(Guid sourceTabId, Guid targetTabId) : EventArgs
+{
+    public Guid SourceTabId { get; } = sourceTabId;
+    public Guid TargetTabId { get; } = targetTabId;
+}
+
+internal sealed class BrowserTabGroupAssignEventArgs(Guid tabId, Guid groupId) : EventArgs
+{
+    public Guid TabId { get; } = tabId;
+    public Guid GroupId { get; } = groupId;
+}
+
+internal sealed class BrowserTabGroupRequestedEventArgs(Guid groupId) : EventArgs
+{
+    public Guid GroupId { get; } = groupId;
+}
+
+internal sealed class BrowserTabGroupUpdateEventArgs(Guid groupId, string? name, BrowserTabGroupColor? color) : EventArgs
+{
+    public Guid GroupId { get; } = groupId;
+    public string? Name { get; } = name;
+    public BrowserTabGroupColor? Color { get; } = color;
 }
 
 // The favicon stays owned by the source BrowserTab.
-internal sealed record BrowserTabHeader(Guid Id, string Title, bool IsLoading, Image? Favicon);
+internal sealed record BrowserTabHeader(
+    Guid Id,
+    string Title,
+    bool IsLoading,
+    Image? Favicon,
+    Guid? GroupId = null);
 
 internal sealed class BrowserTabRequestedEventArgs(Guid tabId) : EventArgs
 {

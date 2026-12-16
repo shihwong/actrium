@@ -53,6 +53,7 @@ internal sealed class BrowserToolbar : UserControl
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
         menuButton = CreateGlyphButton(BrowserGlyphs.AppMenu, "toolbar.tooltip.menu");
+        menuButton.Visible = false;
 
         addressBox = new TextBox
         {
@@ -65,7 +66,6 @@ internal sealed class BrowserToolbar : UserControl
         Controls.Add(TabStrip);
         Controls.Add(newTabButton);
         Controls.Add(overviewButton);
-        Controls.Add(menuButton);
         TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadStopButton, bookmarkButton, closeTabButton]);
         TabStrip.ActiveBoundsChanged += (_, _) => LayoutActiveTab();
         TabStrip.MouseMove += (_, _) => LayoutActiveTab();
@@ -213,10 +213,20 @@ internal sealed class BrowserToolbar : UserControl
     /// </summary>
     public void ShowAppMenu(ContextMenuStrip menu)
     {
-        menu.Show(
-            menuButton,
-            new Point(menuButton.Width, menuButton.Height),
-            ToolStripDropDownDirection.BelowLeft);
+        if (menuButton.Visible)
+        {
+            menu.Show(
+                menuButton,
+                new Point(menuButton.Width, menuButton.Height),
+                ToolStripDropDownDirection.BelowLeft);
+        }
+        else
+        {
+            menu.Show(
+                this,
+                new Point(ClientSize.Width - BrowserToolbarLayoutPolicy.EdgePadding(DeviceDpi), Height),
+                ToolStripDropDownDirection.BelowLeft);
+        }
     }
 
     protected override void OnResize(EventArgs args)
@@ -247,7 +257,7 @@ internal sealed class BrowserToolbar : UserControl
         var stripWidth = BrowserToolbarLayoutPolicy.TabStripWidth(ClientSize.Width, dpi);
         TabStrip.SetBounds(edgePadding, 0, stripWidth, ClientSize.Height);
         var x = edgePadding + stripWidth + buttonGap;
-        foreach (var button in new[] { newTabButton, overviewButton, menuButton })
+        foreach (var button in new[] { newTabButton, overviewButton })
         {
             button.SetBounds(x, top, buttonWidth, buttonHeight);
             x += buttonWidth + buttonGap;

@@ -44,6 +44,7 @@ internal sealed partial class MainForm : Form
     private readonly BrowserTabOverviewPanel overviewPanel;
     private readonly BrowserStatusOverlay statusOverlay;
     private readonly List<BrowserTab> tabs = [];
+    private readonly List<BrowserTabGroup> tabGroups = [];
     private readonly BrowserClosedTabStack closedTabs = new();
     private CoreWebView2Environment? webViewEnvironment;
     private TaskCompletionSource? privateBrowserExited;
@@ -480,7 +481,16 @@ internal sealed partial class MainForm : Form
         toolbar.TabStrip.TabSelected += (_, args) => SelectTabFromStrip(args.TabId);
         toolbar.TabStrip.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
         toolbar.TabStrip.OtherTabsCloseRequested += async (_, args) => await CloseOtherTabsAsync(args.TabId);
-        toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index);
+        toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index, args.TargetGroupId);
+        toolbar.TabStrip.TabGroupWithTabRequested += (_, args) => GroupTabWithTab(args.SourceTabId, args.TargetTabId);
+        toolbar.TabStrip.GroupCreateFromTabRequested += (_, args) => CreateGroupFromTab(args.TabId);
+        toolbar.TabStrip.TabAddToGroupRequested += (_, args) => AddTabToGroup(args.TabId, args.GroupId);
+        toolbar.TabStrip.TabRemoveFromGroupRequested += (_, args) => RemoveTabFromGroup(args.TabId);
+        toolbar.TabStrip.GroupToggleCollapseRequested += (_, args) => ToggleGroupCollapsed(args.GroupId);
+        toolbar.TabStrip.GroupUpdateRequested += (_, args) => UpdateGroup(args.GroupId, args.Name, args.Color);
+        toolbar.TabStrip.GroupNewTabRequested += (_, args) => NewTabInGroup(args.GroupId);
+        toolbar.TabStrip.GroupUngroupRequested += (_, args) => UngroupTabs(args.GroupId);
+        toolbar.TabStrip.GroupCloseRequested += async (_, args) => await CloseGroupAsync(args.GroupId);
     }
 
     private void SelectTabFromStrip(Guid id)
@@ -505,17 +515,162 @@ internal sealed partial class MainForm : Form
         overviewPanel.NewTabRequested += (_, _) => RequestNewTab();
     }
 
-    private void MoveTab(Guid id, int index)
+    private void MoveTab(Guid id, int index, Guid? targetGroupId = null)
     {
         var source = tabs.FindIndex(tab => tab.Id == id);
-        if (source < 0 || source == index || index < 0 || index >= tabs.Count)
+        if (source < 0 || index < 0 || index >= tabs.Count)
             return;
         var tab = tabs[source];
+        var groupChanged = tab.GroupId != targetGroupId;
+        if (source == index && !groupChanged)
+            return;
         tabs.RemoveAt(source);
         tabs.Insert(index, tab);
+        tab.GroupId = targetGroupId;
+        PruneEmptyGroups();
         SyncTabStrip();
         if (tab == activeTab)
             toolbar.TabStrip.RevealActiveTab();
+    }
+
+    private void GroupTabWithTab(Guid sourceTabId, Guid targetTabId)
+    {
+        if (sourceTabId == targetTabId)
+            return;
+        var sourceIndex = tabs.FindIndex(t => t.Id == sourceTabId);
+        var targetIndex = tabs.FindIndex(t => t.Id == targetTabId);
+        if (sourceIndex < 0 || targetIndex < 0)
+            return;
+
+        var sourceTab = tabs[sourceIndex];
+        var targetTab = tabs[targetIndex];
+        Guid groupId;
+        if (targetTab.GroupId is { } existingGroupId && tabGroups.Any(g => g.Id == existingGroupId))
+        {
+            groupId = existingGroupId;
+        }
+        else
+        {
+            var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+            tabGroups.Add(group);
+            targetTab.GroupId = group.Id;
+            groupId = group.Id;
+        }
+
+        sourceTab.GroupId = groupId;
+        tabs.RemoveAt(sourceIndex);
+        var newTargetIndex = tabs.FindIndex(t => t.Id == targetTabId);
+        tabs.Insert(newTargetIndex + 1, sourceTab);
+        PruneEmptyGroups();
+        SyncTabStrip();
+        if (sourceTab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
+    }
+
+    private void CreateGroupFromTab(Guid tabId)
+    {
+        var tab = tabs.FirstOrDefault(t => t.Id == tabId);
+        if (tab is null)
+            return;
+        var group = new BrowserTabGroup(name: "", color: BrowserTabGroupColor.Blue);
+        tabGroups.Add(group);
+        tab.GroupId = group.Id;
+        PruneEmptyGroups();
+        SyncTabStrip();
+    }
+
+    private void AddTabToGroup(Guid tabId, Guid groupId)
+    {
+        if (tabGroups.All(g => g.Id != groupId))
+            return;
+        var sourceIndex = tabs.FindIndex(t => t.Id == tabId);
+        if (sourceIndex < 0)
+            return;
+        var tab = tabs[sourceIndex];
+        tab.GroupId = groupId;
+        tabs.RemoveAt(sourceIndex);
+        var lastMember = tabs.FindLastIndex(t => t.GroupId == groupId);
+        if (lastMember >= 0)
+            tabs.Insert(lastMember + 1, tab);
+        else
+            tabs.Insert(Math.Min(sourceIndex, tabs.Count), tab);
+        PruneEmptyGroups();
+        SyncTabStrip();
+    }
+
+    private void RemoveTabFromGroup(Guid tabId)
+    {
+        var tab = tabs.FirstOrDefault(t => t.Id == tabId);
+        if (tab is null || tab.GroupId is null)
+            return;
+        tab.GroupId = null;
+        PruneEmptyGroups();
+        SyncTabStrip();
+    }
+
+    private void ToggleGroupCollapsed(Guid groupId)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        group.IsCollapsed = !group.IsCollapsed;
+        SyncTabStrip();
+    }
+
+    private void UpdateGroup(Guid groupId, string? name, BrowserTabGroupColor? color)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        if (name is not null)
+            group.Name = name.Trim();
+        if (color is { } c)
+            group.Color = c;
+        SyncTabStrip();
+    }
+
+    private void NewTabInGroup(Guid groupId)
+    {
+        var group = tabGroups.FirstOrDefault(g => g.Id == groupId);
+        if (group is null)
+            return;
+        group.IsCollapsed = false;
+        RequestNewTab();
+        if (activeTab is { } created)
+        {
+            created.GroupId = groupId;
+            var createdIdx = tabs.IndexOf(created);
+            var lastMember = tabs.FindLastIndex(t => t.GroupId == groupId && t.Id != created.Id);
+            if (createdIdx >= 0 && lastMember >= 0)
+            {
+                tabs.RemoveAt(createdIdx);
+                var insertAt = tabs.FindLastIndex(t => t.GroupId == groupId) + 1;
+                tabs.Insert(insertAt, created);
+            }
+            SyncTabStrip();
+        }
+    }
+
+    private void UngroupTabs(Guid groupId)
+    {
+        foreach (var tab in tabs.Where(t => t.GroupId == groupId))
+            tab.GroupId = null;
+        tabGroups.RemoveAll(g => g.Id == groupId);
+        SyncTabStrip();
+    }
+
+    private async Task CloseGroupAsync(Guid groupId)
+    {
+        var memberIds = tabs.Where(t => t.GroupId == groupId).Select(t => t.Id).ToList();
+        foreach (var memberId in memberIds)
+            await CloseTabAsync(memberId);
+        PruneEmptyGroups();
+        SyncTabStrip();
+    }
+
+    private void PruneEmptyGroups()
+    {
+        tabGroups.RemoveAll(g => tabs.All(t => t.GroupId != g.Id));
     }
 
     private async Task CloseOtherTabsAsync(Guid id)
@@ -3338,8 +3493,10 @@ internal sealed partial class MainForm : Form
 
     private void SyncTabStrip()
     {
+        PruneEmptyGroups();
         toolbar.TabStrip.UpdateTabs(
-            tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon)).ToList(),
+            tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon, tab.GroupId)).ToList(),
+            tabGroups.Select(g => new BrowserTabGroupHeader(g.Id, g.Name, g.Color, g.IsCollapsed)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)
         {
