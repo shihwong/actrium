@@ -125,8 +125,9 @@ internal sealed class BrowserToolbar : UserControl
 
         foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
-        newTabButton.BackColor = Color.Transparent;
-        overviewButton.BackColor = Color.Transparent;
+        var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
+        newTabButton.RestingBackground = capsuleBg;
+        overviewButton.RestingBackground = capsuleBg;
         UpdateBookmarkButton();
         UpdateOverviewButton();
 
@@ -444,7 +445,12 @@ internal sealed class BrowserThemedButton : Button
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs pevent)
+    {
+        // All background painting is handled in OnPaint to prevent gray/black WinForms artifacts.
     }
 
     public bool CircularHover
@@ -453,8 +459,6 @@ internal sealed class BrowserThemedButton : Button
         set
         {
             circularHover = value;
-            if (value)
-                BackColor = Color.Transparent;
             Invalidate();
         }
     }
@@ -490,7 +494,7 @@ internal sealed class BrowserThemedButton : Button
     public void ApplyTheme(BrowserTheme theme)
     {
         this.theme = theme;
-        BackColor = circularHover ? Color.Transparent : theme.BarBackground;
+        BackColor = theme.BarBackground;
         ForeColor = theme.BarForeground;
         Invalidate();
     }
@@ -530,41 +534,49 @@ internal sealed class BrowserThemedButton : Button
 
     protected override void OnPaint(PaintEventArgs args)
     {
-        if (circularHover)
-        {
-            if (restingBackground is { } resting)
-            {
-                args.Graphics.Clear(resting);
-            }
-            if (Enabled && (isPressed || isHovered))
-            {
-                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
-                var circle = new Rectangle(
-                    (ClientSize.Width - diameter) / 2,
-                    (ClientSize.Height - diameter) / 2,
-                    diameter,
-                    diameter);
-                using var brush = new SolidBrush(isPressed ? theme.ControlPressed : theme.ControlHover);
-                args.Graphics.FillEllipse(brush, circle);
-            }
-        }
-        else
-        {
-            var restingColor = restingBackground ?? theme.BarBackground;
-            var background = !Enabled
-                ? restingColor
-                : isPressed
-                    ? theme.ControlPressed
-                    : isHovered
-                        ? theme.ControlHover
-                        : restingColor;
-            args.Graphics.Clear(background);
-        }
-
+        var restingColor = restingBackground ?? theme.BarBackground;
         var textColor = Enabled
             ? enabledForeground ?? theme.BarForeground
             : theme.DisabledForeground;
+
+        if (circularHover)
+        {
+            args.Graphics.Clear(restingColor);
+            var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+            var circle = new Rectangle(
+                (ClientSize.Width - diameter) / 2,
+                (ClientSize.Height - diameter) / 2,
+                diameter,
+                diameter);
+            if (Enabled && (isPressed || isHovered))
+            {
+                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using var brush = new SolidBrush(isPressed ? theme.ControlPressed : theme.ControlHover);
+                args.Graphics.FillEllipse(brush, circle);
+            }
+
+            TextRenderer.DrawText(
+                args.Graphics,
+                Text,
+                Font,
+                circle,
+                textColor,
+                TextFormatFlags.HorizontalCenter
+                | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPadding
+                | TextFormatFlags.NoPrefix);
+            return;
+        }
+
+        var background = !Enabled
+            ? restingColor
+            : isPressed
+                ? theme.ControlPressed
+                : isHovered
+                    ? theme.ControlHover
+                    : restingColor;
+        args.Graphics.Clear(background);
+
         TextRenderer.DrawText(
             args.Graphics,
             Text,
