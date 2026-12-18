@@ -336,19 +336,25 @@ struct PhoneTabListView: View {
     private var bottomBar: some View {
         GlassEffectContainer(spacing: ActriumTheme.Metrics.iosControlSpacing) {
             HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
-                circleControl("plus", accessibility: "New Tab", action: addTab)
+                if !isScrubbingGroups {
+                    circleControl("plus", accessibility: "New Tab", action: addTab)
+                        .transition(.scale.combined(with: .opacity))
+                }
 
                 groupSwitcher
                     .frame(maxWidth: .infinity)
 
-                Button(action: onDone) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: controlSize, height: controlSize)
+                if !isScrubbingGroups {
+                    Button(action: onDone) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: controlSize, height: controlSize)
+                    }
+                    .asGlassEffect(in: Circle(), tint: .accentColor, interactive: true)
+                    .accessibilityLabel("Done")
+                    .transition(.scale.combined(with: .opacity))
                 }
-                .asGlassEffect(in: Circle(), tint: .accentColor, interactive: true)
-                .accessibilityLabel("Done")
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isScrubbingGroups)
@@ -369,51 +375,122 @@ struct PhoneTabListView: View {
 
         return GeometryReader { geo in
             let innerWidth = max(0, geo.size.width - 8)
-            if entries.count <= 2 {
-                HStack(spacing: 4) {
-                    ForEach(entries, id: \.scrollID) { entry in
-                        groupOption(
-                            id: entry.id,
-                            title: entry.title,
-                            showsSelectionPlate: showsSelectionPlate
-                        )
+            Group {
+                if entries.count <= 2 {
+                    HStack(spacing: 4) {
+                        ForEach(entries, id: \.scrollID) { entry in
+                            groupOption(
+                                id: entry.id,
+                                title: entry.title,
+                                showsSelectionPlate: showsSelectionPlate
+                            )
+                        }
                     }
-                }
-                .padding(4)
-                .frame(width: geo.size.width, height: geo.size.height)
-            } else {
-                let minItemWidth = max(64, floor((innerWidth - 8) / 3))
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(entries, id: \.scrollID) { entry in
-                                groupOption(
-                                    id: entry.id,
-                                    title: entry.title,
-                                    showsSelectionPlate: true,
-                                    minWidth: minItemWidth
-                                )
-                                .id(entry.scrollID)
+                    .padding(4)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    let minItemWidth = max(64, floor((innerWidth - 8) / 3))
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(entries, id: \.scrollID) { entry in
+                                    groupOption(
+                                        id: entry.id,
+                                        title: entry.title,
+                                        showsSelectionPlate: true,
+                                        minWidth: minItemWidth
+                                    )
+                                    .id(entry.scrollID)
+                                }
+                            }
+                            .padding(4)
+                        }
+                        .onAppear {
+                            proxy.scrollTo(Self.groupScrollID(selectedGroupId), anchor: .center)
+                        }
+                        .onChange(of: selectedGroupId) { _, newId in
+                            withAnimation(.snappy(duration: 0.22)) {
+                                proxy.scrollTo(Self.groupScrollID(newId), anchor: .center)
                             }
                         }
-                        .padding(4)
                     }
-                    .onAppear {
-                        proxy.scrollTo(Self.groupScrollID(selectedGroupId), anchor: .center)
-                    }
-                    .onChange(of: selectedGroupId) { _, newId in
-                        withAnimation(.snappy(duration: 0.22)) {
-                            proxy.scrollTo(Self.groupScrollID(newId), anchor: .center)
-                        }
-                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipShape(Capsule())
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipShape(Capsule())
+            }
+            .onAppear { groupBarWidth = geo.size.width }
+            .onChange(of: geo.size.width) { _, newWidth in
+                groupBarWidth = newWidth
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: controlSize)
         .asGlassEffect(in: Capsule(), interactive: true)
+        .coordinateSpace(name: "groupSwitcherBar")
+        .simultaneousGesture(groupScrubDragGesture)
+        .simultaneousGesture(groupLongPressScrubGesture)
+    }
+
+    private func beginScrubbingGroupsIfNeeded() {
+        guard !isScrubbingGroups, allGroupEntries.count > 1 else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            isScrubbingGroups = true
+        }
+    }
+
+    private func updateScrubbedGroup(at x: CGFloat) {
+        let all = allGroupEntries
+        guard all.count > 1, groupBarWidth > 0 else { return }
+        let ratio = min(max(x / groupBarWidth, 0), 0.9999)
+        let idx = Int(ratio * CGFloat(all.count))
+        let targetId = all[idx].id
+        if selectedGroupId != targetId {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.snappy(duration: 0.16)) {
+                selectedGroupId = targetId
+            }
+        }
+    }
+
+    private func endScrubbingGroups() {
+        guard isScrubbingGroups else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            isScrubbingGroups = false
+        }
+    }
+
+    private var groupScrubDragGesture: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .named("groupSwitcherBar"))
+            .onChanged { value in
+                guard allGroupEntries.count > 1 else { return }
+                let isHorizontal = abs(value.translation.width) >= abs(value.translation.height)
+                guard isScrubbingGroups || isHorizontal else { return }
+                beginScrubbingGroupsIfNeeded()
+                updateScrubbedGroup(at: value.location.x)
+            }
+            .onEnded { _ in
+                endScrubbingGroups()
+            }
+    }
+
+    private var groupLongPressScrubGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("groupSwitcherBar")))
+            .onChanged { value in
+                switch value {
+                case .second(true, nil):
+                    beginScrubbingGroupsIfNeeded()
+                case .second(true, let drag?):
+                    beginScrubbingGroupsIfNeeded()
+                    updateScrubbedGroup(at: drag.location.x)
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                endScrubbingGroups()
+            }
     }
 
     private func groupOption(
